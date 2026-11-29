@@ -1,6 +1,9 @@
 package com.musicvault.app
 
 import android.app.Application
+import android.content.Context
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.musicvault.app.catalog.CoverImageCache
@@ -12,8 +15,12 @@ import com.musicvault.app.player.StreamingCache
  * every AsyncImage (mini player, vinyl, circular visualizer, queue, dialogs)
  * shares ONE memory/disk cache instead of Coil's default loader duplicating
  * caches alongside the configured one.
+ *
+ * Also provides a custom WorkManager configuration to limit concurrent
+ * downloads (prevents Samsung crashes from too many parallel foreground
+ * services + network + ffmpeg).
  */
-class MusicVaultApplication : Application(), ImageLoaderFactory {
+class MusicVaultApplication : Application(), ImageLoaderFactory, Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
@@ -21,11 +28,13 @@ class MusicVaultApplication : Application(), ImageLoaderFactory {
         com.musicvault.app.diagnostics.PerformanceDiagnostics.initialize(this)
         com.musicvault.app.diagnostics.LocalCrashRecorder.install(this)
         Providers.init(this)
-        // Open the Media3 cache DB and install/warm the preferred HTTP stack
-        // before the user taps Play. This removes first-stream setup work from
-        // the time-to-first-audio critical path.
         StreamingCache.initialize(this)
     }
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setMaxSchedulerLimit(3)
+            .build()
 
     override fun newImageLoader(): ImageLoader = CoverImageCache.loader(this)
 }
