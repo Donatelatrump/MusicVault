@@ -33,7 +33,7 @@ class MusicVaultApplication : Application(), ImageLoaderFactory, Configuration.P
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
-            .setMaxSchedulerLimit(3)
+            .setMaxSchedulerLimit(4)
             .build()
 
     override fun newImageLoader(): ImageLoader = CoverImageCache.loader(this)
