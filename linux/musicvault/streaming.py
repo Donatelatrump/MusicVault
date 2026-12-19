@@ -245,20 +245,27 @@ class StreamingService:
             if cached:
                 return cached
             match = self.match(track, cancel)
-            common = ["--no-playlist", "--skip-download", "-f", "bestaudio[acodec=opus]/bestaudio/best", "--get-url"]
+            formats = [
+                "bestaudio[acodec=opus]/bestaudio/best",
+                "bestaudio[ext=webm]/bestaudio/best",
+                "bestaudio/best",
+                "best",
+            ]
             errors = []
             for extra in (["--extractor-args", "youtube:player_client=android,skip=hls,dash"], ["--extractor-args", "youtube:player_client=android"]):
-                try:
-                    output = _run(_yt_base() + extra + common + ["--", match], cancel, timeout=26)
-                    direct = next((line.strip() for line in output.splitlines()
-                                   if line.strip().startswith("http") and "youtube.com/watch" not in line), "")
-                    if direct:
-                        self._url_put(track, direct)
-                        return direct
-                except StreamCancelled:
-                    raise
-                except Exception as exc:
-                    errors.append(str(exc))
+                for fmt in formats:
+                    common = ["--no-playlist", "--skip-download", "-f", fmt, "--get-url"]
+                    try:
+                        output = _run(_yt_base() + extra + common + ["--", match], cancel, timeout=26)
+                        direct = next((line.strip() for line in output.splitlines()
+                                       if line.strip().startswith("http") and "youtube.com/watch" not in line), "")
+                        if direct:
+                            self._url_put(track, direct)
+                            return direct
+                    except StreamCancelled:
+                        raise
+                    except Exception as exc:
+                        errors.append(str(exc))
             raise RuntimeError((errors[-1] if errors else "") or f"No se pudo preparar «{track.title}» para streaming.")
         finally:
             lock.release()
