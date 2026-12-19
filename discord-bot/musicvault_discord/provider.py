@@ -17,9 +17,7 @@ class MusicProvider:
     def __init__(self):
         root = Path(__file__).resolve().parents[2]
         local = Path(__file__).resolve().parents[1]
-        desktop = local / "musicvault_core"
-        if not desktop.is_dir():
-            desktop = root / ("windows" if sys.platform == "win32" else "linux") / "musicvault"
+        desktop = root / ("windows" if sys.platform == "win32" else "linux") / "musicvault"
         if not desktop.is_dir():
             raise RuntimeError("Ejecuta el bot desde el repositorio completo de MusicVault.")
         sys.path.insert(0, str(desktop))
@@ -80,8 +78,8 @@ class MusicProvider:
                 log.debug("Resolved %s on attempt %d", track.id, attempt + 1)
                 return url
             except Exception as error:
-                last_error = e
-                log.warning("Resolve attempt %d/%d failed for %s: %s", attempt + 1, max_retries, track.id, e)
+                last_error = error
+                log.warning("Resolve attempt %d/%d failed for %s: %s", attempt + 1, max_retries, track.id, error)
                 if attempt < max_retries - 1:
                     time.sleep(1 * (attempt + 1))
                     continue
@@ -92,7 +90,7 @@ class MusicProvider:
     def resolve_fresh(self, track, cancel):
         """Force resolve a fresh URL, bypassing cache."""
         self.cache.invalidate_stream_url(track)
-        return self.resolve(track, cancel, force_refresh=True)
+        return self.resolve(track, cancel)
 
     def _engine_call(self, operation, cancel):
         while not self.engine_lock.acquire(timeout=0.1):
