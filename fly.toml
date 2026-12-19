@@ -10,6 +10,7 @@ primary_region = "iad"
   MUSICVAULT_FFMPEG = "/usr/bin/ffmpeg"
 
 [processes]
+  app = "python main.py"
   bot = "python main.py"
 
 [mounts]
