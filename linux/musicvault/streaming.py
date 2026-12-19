@@ -72,7 +72,7 @@ def _yt_base():
     return downloader_command() + youtube_arguments() + [
         "--ignore-config", "--cache-dir", str(data_dir() / "cache/yt-dlp"),
         "--no-warnings", "--socket-timeout", "10", "--retries", "1",
-        "--extractor-args", "youtube:player_client=android",
+        "--extractor-args", "youtube:player_client=web_embedded",
     ]
 
 
@@ -252,7 +252,7 @@ class StreamingService:
                 "best",
             ]
             errors = []
-            for extra in (["--extractor-args", "youtube:player_client=android,skip=hls,dash"], ["--extractor-args", "youtube:player_client=android"]):
+            for extra in (["--extractor-args", "youtube:player_client=web_embedded,skip=hls,dash"], ["--extractor-args", "youtube:player_client=web_embedded"]):
                 for fmt in formats:
                     common = ["--no-playlist", "--skip-download", "-f", fmt, "--get-url"]
                     try:
