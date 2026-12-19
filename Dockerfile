@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 
-ARG CACHE_BUST=8
+ARG CACHE_BUST=9
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -22,6 +22,7 @@ RUN wget -q https://repo.maven.apache.org/maven2/org/jsoup/jsoup/1.22.2/jsoup-1.
 RUN wget -q https://repo.maven.apache.org/maven2/org/mozilla/rhino/1.8.1/rhino-1.8.1.jar -O linux/runtime/newpipe/lib/rhino.jar
 RUN wget -q https://repo.maven.apache.org/maven2/com/google/protobuf/protobuf-javalite/4.35.1/protobuf-javalite-4.35.1.jar -O linux/runtime/newpipe/lib/protobuf-javalite.jar
 RUN wget -q https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar -O linux/runtime/newpipe/lib/jsr305.jar
+RUN wget -q https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.0.20/kotlin-stdlib-2.0.20.jar -O linux/runtime/newpipe/lib/kotlin-stdlib.jar
 COPY linux/packaging/newpipe/MusicVaultNewPipe.java linux/runtime/newpipe/
 RUN cd linux/runtime/newpipe && \
     javac -cp "lib/*" -d . MusicVaultNewPipe.java && \
