@@ -5,6 +5,7 @@ ARG CACHE_BUST=4
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     git \
+    curl \
     openjdk-21-jdk-headless \
     wget \
     unzip \
@@ -36,4 +37,4 @@ ENV PYTHONUNBUFFERED=1
 ENV MUSICVAULT_BOT_DATA_DIR=/data
 ENV MUSICVAULT_FFMPEG=/usr/bin/ffmpeg
 
-CMD ["python", "main.py"]
+CMD ["sh", "docker-entrypoint.sh"]

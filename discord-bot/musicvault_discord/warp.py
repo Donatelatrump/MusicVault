@@ -12,7 +12,7 @@ PROXY = 'http://127.0.0.1:40000'
 
 class WarpProxy:
     def __init__(self, directory=None):
-        self.directory = Path(directory or Path(__file__).resolve().parents[1] / '.data/warp')
+        self.directory = Path(directory or os.environ.get('MUSICVAULT_WARP_DIR', Path(__file__).resolve().parents[1] / '.data/warp'))
         self.process = None
         self.log = None
         self.closing = threading.Event()

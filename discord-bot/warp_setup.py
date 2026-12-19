@@ -9,10 +9,17 @@ ASSETS = {
 }
 
 
+def _warp_dir():
+    env = os.environ.get('MUSICVAULT_WARP_DIR')
+    if env:
+        return Path(env).resolve()
+    return Path('.data/warp').resolve()
+
+
 def install():
  if platform.system()!='Linux' or platform.machine()!='x86_64':raise RuntimeError('Este instalador es para Linux x86_64.')
  os.umask(0o077)
- directory=Path('.data/warp').resolve();directory.mkdir(parents=True,exist_ok=True);directory.chmod(0o700)
+ directory=_warp_dir();directory.mkdir(parents=True,exist_ok=True);directory.chmod(0o700)
  binary_dir=directory/'bin';binary_dir.mkdir(exist_ok=True)
  for name,(url,digest) in ASSETS.items():
   target=binary_dir/name
