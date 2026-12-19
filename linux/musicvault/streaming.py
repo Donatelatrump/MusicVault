@@ -216,24 +216,7 @@ def _youtube_track(item):
 
 
 def youtube_search(query, cancel=None, limit=20):
-    """YouTube search: Piped first (no cookies needed), then NewPipe, then yt-dlp fallback."""
-    try:
-        tracks = _piped_search(query, limit)
-        if tracks:
-            log.info("youtube_search: Piped OK (%d tracks)", len(tracks))
-            return tracks
-        log.warning("youtube_search: Piped returned 0 tracks for: %s", query[:100])
-    except Exception as exc:
-        log.warning("youtube_search: Piped exception: %s", exc)
-    try:
-        tracks = _newpipe_search(query, limit)
-        if tracks:
-            log.info("youtube_search: NewPipe OK (%d tracks)", len(tracks))
-            return tracks
-        log.warning("youtube_search: NewPipe returned 0 tracks for: %s", query[:100])
-    except Exception as exc:
-        log.warning("youtube_search: NewPipe exception: %s", exc)
-    log.warning("youtube_search: falling back to yt-dlp for: %s", query[:100])
+    """YouTube search: yt-dlp only."""
     command = _yt_base() + ["--flat-playlist", "--dump-json", "--skip-download",
                             "--playlist-end", str(limit), "--", f"ytsearch{limit}:{query}"]
     output = _run(command, cancel, timeout=24)
@@ -387,32 +370,7 @@ class StreamingService:
                 if marker in match:
                     video_id = match.split(marker, 1)[1].split("&", 1)[0]
             if video_id:
-                try:
-                    direct = _piped_resolve_url(video_id)
-                    if direct:
-                        self._url_put(track, direct)
-                        return direct
-                except StreamCancelled:
-                    raise
-                except Exception as exc:
-                    log.warning("Piped resolve failed for %s: %s", track.id, exc)
-                try:
-                    direct = _newpipe_resolve_url(f"https://www.youtube.com/watch?v={video_id}")
-                    if direct:
-                        self._url_put(track, direct)
-                        return direct
-                except StreamCancelled:
-                    raise
-                except Exception as exc:
-                    msg = str(exc).lower()
-                    if "signinconfirmnotbot" in msg or "login_required" in msg or "html document" in msg:
-                        has_cookies = bool(os.environ.get("MUSICVAULT_NEWPIPE_COOKIES"))
-                        log.warning("NewPipe blocked by YouTube bot detection for %s (cookies=%s). Falling back to yt-dlp.",
-                                    track.id, has_cookies)
-                        if not has_cookies:
-                            log.warning("  Tip: set MUSICVAULT_NEWPIPE_COOKIES env var with YouTube cookies to bypass bot detection.")
-                    else:
-                        log.warning("NewPipe resolve failed for %s: %s", track.id, exc)
+                log.info("StreamingService.resolve: yt-dlp only for %s (%s)", track.id, track.title)
             formats = [
                 "bestaudio[acodec=opus]/bestaudio/best",
                 "bestaudio[ext=webm]/bestaudio/best",
