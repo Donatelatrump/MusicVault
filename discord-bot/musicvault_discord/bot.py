@@ -9,10 +9,12 @@ from .runtime import prepare_runtime
 import discord
 from discord import app_commands
 
-from .media import ffmpeg_input_options
+from .media import ffmpeg_input_options, ffmpeg_output_options
 from .choices import Searches
 from .player import GuildPlayer
 from .provider import MusicProvider
+
+log = logging.getLogger(__name__)
 
 
 class MusicBot(discord.Client):
@@ -83,10 +85,16 @@ class MusicBot(discord.Client):
             async def notify(message):
                 await text_channel.send(message[:1900], allowed_mentions=discord.AllowedMentions.none())
 
+            bitrate = int(os.environ.get("MUSICVAULT_BITRATE", "128"))
+            bitrate = max(64, min(bitrate, 256))
+
             def source(url):
                 return discord.FFmpegOpusAudio(
-                    url, executable=os.environ["MUSICVAULT_FFMPEG"], before_options=ffmpeg_input_options(),
-                    options="-vn -loglevel error", bitrate=128)
+                    url,
+                    executable=os.environ["MUSICVAULT_FFMPEG"],
+                    before_options=ffmpeg_input_options(),
+                    options=ffmpeg_output_options(bitrate),
+                    bitrate=bitrate)
 
             player = GuildPlayer(voice, self.provider, source, notify)
             self.players[interaction.guild_id] = player
@@ -97,12 +105,15 @@ class MusicBot(discord.Client):
         @app_commands.guild_only()
         @app_commands.describe(consulta="Canción y artista, o enlace de YouTube")
         async def play(interaction: discord.Interaction, consulta: str):
+            try:
+                await interaction.response.defer()
+            except discord.NotFound:
+                return
             self.user_channel(interaction)
-            await interaction.response.defer()
             cancel = threading.Event()
             try:
                 async with self.search_slots:
-                    tracks = await asyncio.wait_for(asyncio.to_thread(self.provider.search_many, consulta, cancel), timeout=35)
+                    tracks = await asyncio.wait_for(asyncio.to_thread(self.provider.search_many, consulta, cancel), timeout=60)
                 if "://" in consulta:
                     player = await self.get_player(interaction)
                     player.enqueue(tracks[0])
@@ -115,6 +126,13 @@ class MusicBot(discord.Client):
                 lines = ["Elige en el menú o usa /elegir número. Se añadirá a la cola."]
                 lines.extend(f"{i}. {t.artist[:60]} — {t.title[:120]}" for i, t in enumerate(tracks, 1))
                 view.message = await interaction.followup.send("\n".join(lines)[:1900], view=view, wait=True)
+            except asyncio.TimeoutError:
+                await interaction.followup.send("La búsqueda tardó demasiado. Inténtalo de nuevo.", ephemeral=True)
+            except ValueError as e:
+                await interaction.followup.send(str(e)[:1900], ephemeral=True)
+            except Exception as e:
+                log.error("Search failed: %s", e)
+                await interaction.followup.send("Error al buscar. Inténtalo de nuevo.", ephemeral=True)
             finally:
                 cancel.set()
 
@@ -172,21 +190,46 @@ class MusicBot(discord.Client):
             player = self.active_player(interaction)
             await interaction.response.defer()
             await player.close()
-            # A concurrent /reproducir may have created a replacement session.
             if self.players.get(interaction.guild_id) is player:
                 self.players.pop(interaction.guild_id, None)
             await interaction.followup.send("Desconectado. Cola vaciada.")
+
+        @self.tree.command(name="cache", description="Muestra estadísticas del cache de streaming")
+        @app_commands.guild_only()
+        async def cache_cmd(interaction: discord.Interaction):
+            total = self.provider.cache.total_size()
+            stream = self.provider.cache.stream_cache.cache_size()
+            media = self.provider.cache.media_cache.cache_size()
+            await interaction.response.send_message(
+                f"Cache total: {total / 1024 / 1024:.1f} MB\n"
+                f"  Streams (URLs): {stream / 1024 / 1024:.1f} MB\n"
+                f"  Media (archivos): {media / 1024 / 1024:.1f} MB"
+            )
+
+        @self.tree.command(name="bitrate", description="Cambia el bitrate de audio (64-256 kbps)")
+        @app_commands.guild_only()
+        @app_commands.describe(kbps="Bitrate en kbps (64-256)")
+        async def bitrate_cmd(interaction: discord.Interaction, kbps: app_commands.Range[int, 64, 256]):
+            os.environ["MUSICVAULT_BITRATE"] = str(kbps)
+            await interaction.response.send_message(f"Bitrate cambiado a {kbps} kbps. Aplica en la siguiente canción.")
 
         @self.tree.error
         async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
             await self.send_error(interaction, getattr(error, "original", error))
 
     async def choose_song(self, interaction, number, expected=None):
+        try:
+            await interaction.response.defer()
+        except discord.NotFound:
+            return
         key = (interaction.guild_id, interaction.user.id)
         result = self.searches.get(key, number, expected)
         self.user_channel(interaction)
-        await interaction.response.defer()
-        player = await self.get_player(interaction)
+        try:
+            player = await self.get_player(interaction)
+        except ValueError as e:
+            await interaction.followup.send(str(e)[:1900], ephemeral=True)
+            return
         # There is no await between consuming and enqueueing: two clicks cannot
         # add the same search result twice, even while connection is in progress.
         track = self.searches.consume(key, number, result)
@@ -254,6 +297,16 @@ class SongPicker(discord.ui.View):
 
 def main():
     prepare_runtime()
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s [%(levelname)8s] %(name)s: %(message)s',
+        force=True
+    )
+    # Silence discord.py internal debug logs
+    logging.getLogger("discord.gateway").setLevel(logging.WARNING)
+    logging.getLogger("discord.client").setLevel(logging.WARNING)
+    logging.getLogger("discord.voice_state").setLevel(logging.WARNING)
+    logging.getLogger("discord.player").setLevel(logging.WARNING)
     token = os.environ.get("DISCORD_TOKEN", "").strip()
     if not token:
         raise SystemExit("Falta DISCORD_TOKEN. Configúralo como variable de entorno.")

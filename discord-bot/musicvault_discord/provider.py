@@ -66,7 +66,7 @@ class MusicProvider:
             log.debug("Cache hit for %s", track.id)
             return cached
 
-        max_retries = 3
+        max_retries = 2
         last_error = None
         for attempt in range(max_retries):
             if cancel.is_set():
@@ -80,7 +80,7 @@ class MusicProvider:
                 last_error = error
                 log.warning("Resolve attempt %d/%d failed for %s: %s", attempt + 1, max_retries, track.id, error)
                 if attempt < max_retries - 1:
-                    time.sleep(1 * (attempt + 1))
+                    time.sleep(0.5 * (attempt + 1))
                     continue
                 self.cache.stream_cache.delete(track)
                 break
