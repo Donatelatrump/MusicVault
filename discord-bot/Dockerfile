@@ -7,10 +7,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY pyproject.toml requirements.txt ./
+COPY discord-bot/pyproject.toml discord-bot/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY discord-bot/ ./
 
 ENV PYTHONUNBUFFERED=1
 ENV MUSICVAULT_BOT_DATA_DIR=/data
