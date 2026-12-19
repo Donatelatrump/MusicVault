@@ -15,13 +15,12 @@ log = logging.getLogger(__name__)
 
 class MusicProvider:
     def __init__(self):
-        root = Path(__file__).resolve().parents[2]
-        local = Path(__file__).resolve().parents[1]
-        desktop = root / ("windows" if sys.platform == "win32" else "linux") / "musicvault"
+        base = Path(__file__).resolve().parents[1]
+        desktop = base / ("windows" if sys.platform == "win32" else "linux") / "musicvault"
         if not desktop.is_dir():
             raise RuntimeError("Ejecuta el bot desde el repositorio completo de MusicVault.")
         sys.path.insert(0, str(desktop))
-        directory = Path(os.environ.get("MUSICVAULT_BOT_DATA_DIR", local / ".data")).expanduser().resolve()
+        directory = Path(os.environ.get("MUSICVAULT_BOT_DATA_DIR", base / ".data")).expanduser().resolve()
         os.environ["MUSICVAULT_DATA_DIR"] = str(directory)
         from musicvault.database import Database
         from musicvault.streaming import StreamingService, youtube_search
