@@ -72,6 +72,7 @@ def _yt_base():
     return downloader_command() + youtube_arguments() + [
         "--ignore-config", "--cache-dir", str(data_dir() / "cache/yt-dlp"),
         "--no-warnings", "--socket-timeout", "10", "--retries", "1",
+        "--extractor-args", "youtube:player_client=android",
     ]
 
 
