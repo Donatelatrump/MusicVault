@@ -17,4 +17,4 @@ ENV PYTHONUNBUFFERED=1
 ENV MUSICVAULT_BOT_DATA_DIR=/data
 ENV MUSICVAULT_FFMPEG=/usr/bin/ffmpeg
 
-CMD ["python", "main.py"]
+CMD ["python", "main.py"]# force rebuild
