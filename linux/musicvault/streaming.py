@@ -245,7 +245,7 @@ class StreamingService:
             if cached:
                 return cached
             match = self.match(track, cancel)
-            common = ["--no-playlist", "--skip-download", "-f", "bestaudio[ext=webm]/bestaudio/best", "--get-url"]
+            common = ["--no-playlist", "--skip-download", "-f", "bestaudio[acodec=opus]/bestaudio/best", "--get-url"]
             errors = []
             for extra in (["--extractor-args", "youtube:player_client=android,skip=hls,dash"], ["--extractor-args", "youtube:player_client=android"]):
                 try:
