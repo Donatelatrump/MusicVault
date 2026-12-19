@@ -11,6 +11,7 @@ COPY discord-bot/pyproject.toml discord-bot/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY discord-bot/ ./
+COPY linux/ ./linux/
 
 ENV PYTHONUNBUFFERED=1
 ENV MUSICVAULT_BOT_DATA_DIR=/data
