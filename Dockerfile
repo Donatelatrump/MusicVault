@@ -1,5 +1,7 @@
 FROM python:3.12-slim
 
+ARG CACHE_BUST=1
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     git \
@@ -12,9 +14,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY discord-bot/ ./
 COPY linux/ ./linux/
-
-# Force fresh layer - media.py fix
-RUN touch /app/media_fix_marker
 
 ENV PYTHONUNBUFFERED=1
 ENV MUSICVAULT_BOT_DATA_DIR=/data
