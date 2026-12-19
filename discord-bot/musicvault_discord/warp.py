@@ -29,11 +29,11 @@ class WarpProxy:
         try:
             opener = build_opener(ProxyHandler({'https': PROXY}))
             verified = False
-            for attempt in range(3):
+            for attempt in range(60):
                 if self.process.poll() is not None:
                     raise RuntimeError('El proxy WARP terminó durante el arranque.')
                 try:
-                    with opener.open('https://www.cloudflare.com/cdn-cgi/trace', timeout=8) as response:
+                    with opener.open('https://www.cloudflare.com/cdn-cgi/trace', timeout=5) as response:
                         trace = dict(line.split('=', 1) for line in response.read(8192).decode().splitlines() if '=' in line)
                     if trace.get('warp') == 'on':
                         verified = True
