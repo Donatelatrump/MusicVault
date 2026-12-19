@@ -5,7 +5,7 @@ ARG CACHE_BUST=4
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     git \
-    openjdk-17-jre-headless \
+    openjdk-21-jre-headless \
     wget \
     unzip \
     && rm -rf /var/lib/apt/lists/*
