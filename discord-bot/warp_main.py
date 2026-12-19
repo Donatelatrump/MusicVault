@@ -11,5 +11,6 @@ if __name__ == '__main__':
     os.environ['MUSICVAULT_WARP_DIR'] = str(data_dir / '.data' / 'warp')
     with WarpProxy():
         os.environ['MUSICVAULT_MEDIA_PROXY'] = PROXY
+        os.environ['MUSICVAULT_HTTP_PROXY'] = PROXY
         from musicvault_discord.bot import main
         main()

@@ -14,7 +14,17 @@ import org.schabi.newpipe.extractor.stream.*;
 public final class MusicVaultNewPipe {
     private static final class HttpDownloader extends Downloader {
         @Override public Response execute(Request request) throws IOException {
-            HttpURLConnection connection = (HttpURLConnection) new URL(request.url()).openConnection();
+            URL url = new URL(request.url());
+            String proxyHost = System.getenv("MUSICVAULT_HTTP_PROXY");
+            HttpURLConnection connection;
+            if (proxyHost != null && !proxyHost.isBlank()) {
+                URI uri = URI.create(proxyHost);
+                InetSocketAddress addr = new InetSocketAddress(uri.getHost(), uri.getPort());
+                Proxy proxy = new Proxy(Proxy.Type.HTTP, addr);
+                connection = (HttpURLConnection) url.openConnection(proxy);
+            } else {
+                connection = (HttpURLConnection) url.openConnection();
+            }
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(10000);
             connection.setRequestMethod(request.httpMethod());
