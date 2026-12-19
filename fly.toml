@@ -10,7 +10,7 @@ primary_region = 'iad'
   auto_rollback = true
 
 [build]
-  dockerfile = 'discord-bot/Dockerfile'
+  dockerfile = 'Dockerfile'
 
 [env]
   MUSICVAULT_BOT_DATA_DIR = '/data'
