@@ -1,17 +1,8 @@
 .git
 .gitignore
-.gradle
 *.md
 *.txt
 *.json
-android/
-ios/
-linux/
-windows/
-windows/
-nokia210/
-firebase/
-branding/
 *.sqlite3
 *.log
 __pycache__/
@@ -26,3 +17,8 @@ dist/
 *.sqlite3-journal
 *.sqlite3-shm
 *.sqlite3-wal
+android/
+firebase/
+ios/
+windows/
+nokia210/
