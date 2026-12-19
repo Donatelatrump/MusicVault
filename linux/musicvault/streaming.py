@@ -9,9 +9,13 @@ import signal
 import subprocess
 import threading
 import time
+import logging
 
 from .downloader import downloader_command, youtube_arguments
 from .models import Track, data_dir, stable_id
+from . import newpipe as _newpipe_mod
+
+log = logging.getLogger(__name__)
 
 STREAM_URL_TTL = 10 * 60
 MATCH_TTL = 60 * 60
@@ -75,6 +79,43 @@ def _yt_base():
     ]
 
 
+def _newpipe_cmd(mode, query="", limit=25):
+    return _newpipe_mod.command(mode, query, limit)
+
+
+def _newpipe_run(cmd, timeout=26):
+    if cmd is None:
+        raise RuntimeError("NewPipe bridge no disponible")
+    return _run(cmd, timeout=timeout)
+
+
+def _newpipe_search(query, limit=20):
+    cmd = _newpipe_cmd("search", query, limit)
+    output = _newpipe_run(cmd, timeout=24)
+    import json as _json
+    tracks = []
+    try:
+        items = _json.loads(output)
+    except _json.JSONDecodeError:
+        return tracks
+    for item in items if isinstance(items, list) else []:
+        track = _youtube_track(item)
+        if track:
+            tracks.append(track)
+    return tracks
+
+
+def _newpipe_resolve_url(video_id):
+    cmd = _newpipe_cmd("resolve", video_id)
+    output = _newpipe_run(cmd, timeout=26)
+    import json as _json
+    try:
+        data = _json.loads(output)
+    except _json.JSONDecodeError:
+        return ""
+    return data.get("url", "")
+
+
 def _youtube_track(item):
     video_id = str(item.get("id") or item.get("url") or "").strip()
     if not video_id:
@@ -99,6 +140,12 @@ def _youtube_track(item):
 
 def youtube_search(query, cancel=None, limit=20):
     """Line-oriented flat search: materially cheaper than one large single JSON document."""
+    try:
+        tracks = _newpipe_search(query, limit)
+        if tracks:
+            return tracks
+    except Exception:
+        pass
     command = _yt_base() + ["--flat-playlist", "--dump-json", "--skip-download",
                             "--playlist-end", str(limit), "--", f"ytsearch{limit}:{query}"]
     output = _run(command, cancel, timeout=24)
@@ -244,6 +291,21 @@ class StreamingService:
             if cached:
                 return cached
             match = self.match(track, cancel)
+            video_id = track.source_id or ""
+            if not video_id and match:
+                marker = "v="
+                if marker in match:
+                    video_id = match.split(marker, 1)[1].split("&", 1)[0]
+            if video_id:
+                try:
+                    direct = _newpipe_resolve_url(video_id)
+                    if direct:
+                        self._url_put(track, direct)
+                        return direct
+                except StreamCancelled:
+                    raise
+                except Exception as exc:
+                    log.warning("NewPipe resolve failed for %s: %s", track.id, exc)
             formats = [
                 "bestaudio[acodec=opus]/bestaudio/best",
                 "bestaudio[ext=webm]/bestaudio/best",
