@@ -19,8 +19,8 @@ class MusicProvider:
         local = Path(__file__).resolve().parents[1]
         desktop = local / "musicvault_core"
         if not desktop.is_dir():
-            desktop = root / "linux" / "musicvault_core"
-        if not (desktop / "musicvault" / "streaming.py").is_file():
+            desktop = root / ("windows" if sys.platform == "win32" else "linux") / "musicvault"
+        if not desktop.is_dir():
             raise RuntimeError("Ejecuta el bot desde el repositorio completo de MusicVault.")
         sys.path.insert(0, str(desktop))
         directory = Path(os.environ.get("MUSICVAULT_BOT_DATA_DIR", local / ".data")).expanduser().resolve()
@@ -79,7 +79,7 @@ class MusicProvider:
                 self.cache.put_stream_url(track, url)
                 log.debug("Resolved %s on attempt %d", track.id, attempt + 1)
                 return url
-            except Exception as e:
+            except Exception as error:
                 last_error = e
                 log.warning("Resolve attempt %d/%d failed for %s: %s", attempt + 1, max_retries, track.id, e)
                 if attempt < max_retries - 1:
