@@ -1,6 +1,7 @@
 .git
 .gitignore
 *.md
+!requirements.txt
 *.txt
 *.json
 *.sqlite3
