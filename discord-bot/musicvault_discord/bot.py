@@ -107,7 +107,7 @@ class MusicBot(discord.Client):
         async def play(interaction: discord.Interaction, consulta: str):
             try:
                 await interaction.response.defer()
-            except discord.NotFound:
+            except (discord.NotFound, discord.HTTPException):
                 return
             self.user_channel(interaction)
             cancel = threading.Event()
