@@ -272,7 +272,6 @@ class SongPicker(discord.ui.View):
 
     async def interaction_check(self, interaction):
         if (interaction.guild_id, interaction.user.id) != self.key:
-            await interaction.response.send_message("Esta lista pertenece a otra persona. Crea la tuya con /reproducir.", ephemeral=True)
             return False
         return True
 
