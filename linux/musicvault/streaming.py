@@ -74,10 +74,14 @@ def _run(command, cancel=None, timeout=30):
 
 
 def _yt_base():
-    return downloader_command() + youtube_arguments() + [
+    cmd = downloader_command() + youtube_arguments() + [
         "--ignore-config", "--cache-dir", str(data_dir() / "cache/yt-dlp"),
         "--no-warnings", "--socket-timeout", "10", "--retries", "1",
     ]
+    cookies = os.environ.get("MUSICVAULT_YTDLP_COOKIES")
+    if cookies:
+        cmd += ["--cookies", cookies]
+    return cmd
 
 
 def _newpipe_cmd(mode, query="", limit=25):
@@ -432,6 +436,8 @@ class StreamingService:
                             raise
                         except Exception as exc:
                             errors.append(f"{client}: {exc}")
+                            log.warning("yt-dlp client=%s fmt=%s failed for %s: %s",
+                                        client, fmt, track.id, exc)
             raise RuntimeError((errors[-1] if errors else "") or f"No se pudo preparar «{track.title}» para streaming.")
         finally:
             lock.release()
