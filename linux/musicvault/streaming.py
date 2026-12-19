@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import logging
+import urllib.request
 
 from .downloader import downloader_command, youtube_arguments
 from .models import Track, data_dir, stable_id
@@ -116,6 +117,76 @@ def _newpipe_resolve_url(video_id):
     return data.get("url", "")
 
 
+PIPED_INSTANCES = [
+    "https://pipedapi.kavin.rocks",
+    "https://api.piped.private.coffee",
+    "https://pipedapi.adminforge.de",
+    "https://pipedapi.reallyaweso.me",
+    "https://pipedapi.beries.eu",
+]
+
+
+def _piped_request(url, timeout=15):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0",
+        "Accept": "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _piped_search(query, limit=20):
+    import json as _json
+    for instance in PIPED_INSTANCES:
+        try:
+            output = _piped_request(f"{instance}/search?q={quote_plus(query)}", timeout=15)
+            data = _json.loads(output)
+            tracks = []
+            for item in data.get("items", [])[:limit]:
+                track = _youtube_track({
+                    "id": item.get("url", ""),
+                    "title": item.get("title", ""),
+                    "uploader": item.get("uploaderName", ""),
+                    "channel": item.get("uploaderName", ""),
+                    "duration": item.get("duration", 0),
+                    "thumbnail": item.get("thumbnail", ""),
+                })
+                if track:
+                    tracks.append(track)
+            if tracks:
+                log.info("Piped search OK via %s (%d tracks)", instance, len(tracks))
+                return tracks
+        except Exception as exc:
+            log.debug("Piped instance %s failed: %s", instance, exc)
+            continue
+    return []
+
+
+def _piped_resolve_url(video_id):
+    import json as _json
+    for instance in PIPED_INSTANCES:
+        try:
+            output = _piped_request(f"{instance}/streams/{video_id}", timeout=15)
+            data = _json.loads(output)
+            audio_streams = data.get("audioStreams", [])
+            for stream in audio_streams:
+                url = stream.get("url", "")
+                if url and url.startswith("http"):
+                    log.info("Piped resolve OK via %s for %s", instance, video_id)
+                    return url
+            video_streams = data.get("videoStreams", [])
+            for stream in video_streams:
+                url = stream.get("url", "")
+                if url and url.startswith("http"):
+                    log.info("Piped resolve OK via %s (video stream) for %s", instance, video_id)
+                    return url
+        except Exception as exc:
+            log.debug("Piped instance %s resolve failed: %s", instance, exc)
+            continue
+    return ""
+
+
 def _youtube_track(item):
     video_id = str(item.get("id") or item.get("url") or "").strip()
     if not video_id:
@@ -139,7 +210,13 @@ def _youtube_track(item):
 
 
 def youtube_search(query, cancel=None, limit=20):
-    """Line-oriented flat search: materially cheaper than one large single JSON document."""
+    """YouTube search: Piped first (no cookies needed), then NewPipe, then yt-dlp fallback."""
+    try:
+        tracks = _piped_search(query, limit)
+        if tracks:
+            return tracks
+    except Exception:
+        pass
     try:
         tracks = _newpipe_search(query, limit)
         if tracks:
@@ -297,6 +374,15 @@ class StreamingService:
                 if marker in match:
                     video_id = match.split(marker, 1)[1].split("&", 1)[0]
             if video_id:
+                try:
+                    direct = _piped_resolve_url(video_id)
+                    if direct:
+                        self._url_put(track, direct)
+                        return direct
+                except StreamCancelled:
+                    raise
+                except Exception as exc:
+                    log.warning("Piped resolve failed for %s: %s", track.id, exc)
                 try:
                     direct = _newpipe_resolve_url(f"https://www.youtube.com/watch?v={video_id}")
                     if direct:
