@@ -20,14 +20,14 @@ class MusicProvider:
         desktop = local / "musicvault_core"
         if not desktop.is_dir():
             desktop = root / ("windows" if sys.platform == "win32" else "linux")
-        if not (desktop / "streaming.py").is_file():
+        if not (desktop / "musicvault" / "streaming.py").is_file():
             raise RuntimeError("Ejecuta el bot desde el repositorio completo de MusicVault.")
         sys.path.insert(0, str(desktop))
         directory = Path(os.environ.get("MUSICVAULT_BOT_DATA_DIR", local / ".data")).expanduser().resolve()
         os.environ["MUSICVAULT_DATA_DIR"] = str(directory)
-from database import Database
-from streaming import StreamingService, youtube_search
-from models import Track
+        from musicvault.database import Database
+        from musicvault.streaming import StreamingService, youtube_search
+        from musicvault.models import Track
         self.engine_lock = threading.Lock()
         self.track_type = Track
         self.search_youtube = youtube_search
@@ -63,12 +63,11 @@ from models import Track
             raise ValueError("No se encontraron canciones.")
         return tracks[:limit]
 
-    def resolve(self, track, cancel, force_refresh=False):
-        if not force_refresh:
-            cached = self.cache.get_stream_url(track)
-            if cached:
-                log.debug("Cache hit for %s", track.id)
-                return cached
+    def resolve(self, track, cancel):
+        cached = self.cache.get_stream_url(track)
+        if cached:
+            log.debug("Cache hit for %s", track.id)
+            return cached
 
         max_retries = 3
         last_error = None
