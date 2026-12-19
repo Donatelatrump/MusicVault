@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 
-ARG CACHE_BUST=7
+ARG CACHE_BUST=8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
