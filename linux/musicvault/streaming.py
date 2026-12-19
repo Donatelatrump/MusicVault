@@ -298,7 +298,7 @@ class StreamingService:
                     video_id = match.split(marker, 1)[1].split("&", 1)[0]
             if video_id:
                 try:
-                    direct = _newpipe_resolve_url(video_id)
+                    direct = _newpipe_resolve_url(f"https://www.youtube.com/watch?v={video_id}")
                     if direct:
                         self._url_put(track, direct)
                         return direct
