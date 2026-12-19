@@ -72,7 +72,6 @@ def _yt_base():
     return downloader_command() + youtube_arguments() + [
         "--ignore-config", "--cache-dir", str(data_dir() / "cache/yt-dlp"),
         "--no-warnings", "--socket-timeout", "10", "--retries", "1",
-        "--extractor-args", "youtube:player_client=web_embedded",
     ]
 
 
@@ -251,21 +250,23 @@ class StreamingService:
                 "bestaudio/best",
                 "best",
             ]
+            clients = ["web_embedded", "android", "web_safari", "ios"]
             errors = []
-            for extra in (["--extractor-args", "youtube:player_client=web_embedded,skip=hls,dash"], ["--extractor-args", "youtube:player_client=web_embedded"]):
-                for fmt in formats:
-                    common = ["--no-playlist", "--skip-download", "-f", fmt, "--get-url"]
-                    try:
-                        output = _run(_yt_base() + extra + common + ["--", match], cancel, timeout=26)
-                        direct = next((line.strip() for line in output.splitlines()
-                                       if line.strip().startswith("http") and "youtube.com/watch" not in line), "")
-                        if direct:
-                            self._url_put(track, direct)
-                            return direct
-                    except StreamCancelled:
-                        raise
-                    except Exception as exc:
-                        errors.append(str(exc))
+            for client in clients:
+                for extra in ([f"--extractor-args", f"youtube:player_client={client},skip=hls,dash"], [f"--extractor-args", f"youtube:player_client={client}"]):
+                    for fmt in formats:
+                        common = ["--no-playlist", "--skip-download", "-f", fmt, "--get-url"]
+                        try:
+                            output = _run(_yt_base() + extra + common + ["--", match], cancel, timeout=26)
+                            direct = next((line.strip() for line in output.splitlines()
+                                           if line.strip().startswith("http") and "youtube.com/watch" not in line), "")
+                            if direct:
+                                self._url_put(track, direct)
+                                return direct
+                        except StreamCancelled:
+                            raise
+                        except Exception as exc:
+                            errors.append(f"{client}: {exc}")
             raise RuntimeError((errors[-1] if errors else "") or f"No se pudo preparar «{track.title}» para streaming.")
         finally:
             lock.release()
