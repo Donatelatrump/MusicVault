@@ -19,8 +19,6 @@ def media_proxy():
 def configure_media_proxy():
     proxy = media_proxy()
     if proxy:
-        # yt-dlp uses urllib.request.getproxies() when --proxy is not specified.
-        # discord.py uses its own aiohttp transport, without trust_env.
         for name in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
             os.environ[name] = proxy
         for name in ('no_proxy', 'NO_PROXY'):
@@ -29,9 +27,21 @@ def configure_media_proxy():
 
 
 def ffmpeg_input_options():
-    options = ['-nostdin', '-reconnect', '1', '-reconnect_streamed', '1',
-               '-reconnect_delay_max', '5', '-rw_timeout', '15000000']
+    options = [
+        '-nostdin',
+        '-reconnect', '1',
+        '-reconnect_streamed', '1',
+        '-reconnect_delay_max', '30',
+        '-reconnect_on_network_error', '1',
+        '-rw_timeout', '30000000',
+        '-max_delay', '5000000',
+    ]
     proxy = media_proxy()
     if proxy:
         options += ['-http_proxy', proxy]
     return shlex.join(options)
+
+
+def ffmpeg_output_options(bitrate: int = 128):
+    """Return FFmpeg output options for audio streaming."""
+    return f"-vn -loglevel error -b:a {bitrate}k"
