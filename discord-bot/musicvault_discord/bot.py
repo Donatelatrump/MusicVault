@@ -251,10 +251,13 @@ class MusicBot(discord.Client):
         else:
             message = "No pude completar la operación. Comprueba la conexión y los permisos del bot."
             logging.getLogger(__name__).warning("Comando fallido: %s", type(original).__name__)
-        if interaction.response.is_done():
-            await interaction.followup.send(message[:1900], ephemeral=True)
-        else:
-            await interaction.response.send_message(message[:1900], ephemeral=True)
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message[:1900], ephemeral=True)
+            else:
+                await interaction.response.send_message(message[:1900], ephemeral=True)
+        except (discord.HTTPException, discord.NotFound):
+            pass
 
 
 class SongPicker(discord.ui.View):
