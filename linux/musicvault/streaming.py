@@ -158,8 +158,9 @@ def _piped_search(query, limit=20):
                 log.info("Piped search OK via %s (%d tracks)", instance, len(tracks))
                 return tracks
         except Exception as exc:
-            log.debug("Piped instance %s failed: %s", instance, exc)
+            log.warning("Piped instance %s failed: %s", instance, exc)
             continue
+    log.warning("Piped search failed on all instances for: %s", query[:100])
     return []
 
 
@@ -182,8 +183,9 @@ def _piped_resolve_url(video_id):
                     log.info("Piped resolve OK via %s (video stream) for %s", instance, video_id)
                     return url
         except Exception as exc:
-            log.debug("Piped instance %s resolve failed: %s", instance, exc)
+            log.warning("Piped instance %s resolve failed: %s", instance, exc)
             continue
+    log.warning("Piped resolve failed on all instances for: %s", video_id)
     return ""
 
 
@@ -214,15 +216,20 @@ def youtube_search(query, cancel=None, limit=20):
     try:
         tracks = _piped_search(query, limit)
         if tracks:
+            log.info("youtube_search: Piped OK (%d tracks)", len(tracks))
             return tracks
-    except Exception:
-        pass
+        log.warning("youtube_search: Piped returned 0 tracks for: %s", query[:100])
+    except Exception as exc:
+        log.warning("youtube_search: Piped exception: %s", exc)
     try:
         tracks = _newpipe_search(query, limit)
         if tracks:
+            log.info("youtube_search: NewPipe OK (%d tracks)", len(tracks))
             return tracks
-    except Exception:
-        pass
+        log.warning("youtube_search: NewPipe returned 0 tracks for: %s", query[:100])
+    except Exception as exc:
+        log.warning("youtube_search: NewPipe exception: %s", exc)
+    log.warning("youtube_search: falling back to yt-dlp for: %s", query[:100])
     command = _yt_base() + ["--flat-playlist", "--dump-json", "--skip-download",
                             "--playlist-end", str(limit), "--", f"ytsearch{limit}:{query}"]
     output = _run(command, cancel, timeout=24)
@@ -235,6 +242,7 @@ def youtube_search(query, cancel=None, limit=20):
         track = _youtube_track(item)
         if track:
             tracks.append(track)
+    log.info("youtube_search: yt-dlp OK (%d tracks)", len(tracks))
     return tracks
 
 
@@ -367,6 +375,7 @@ class StreamingService:
             cached = self._url_get(track)
             if cached:
                 return cached
+            log.info("StreamingService.resolve: starting for %s (%s)", track.id, track.title)
             match = self.match(track, cancel)
             video_id = track.source_id or ""
             if not video_id and match:
