@@ -247,7 +247,7 @@ class StreamingService:
             match = self.match(track, cancel)
             common = ["--no-playlist", "--skip-download", "-f", "bestaudio/best", "--get-url"]
             errors = []
-            for extra in (["--extractor-args", "youtube:skip=hls,dash"], []):
+            for extra in (["--extractor-args", "youtube:player_client=android,skip=hls,dash"], ["--extractor-args", "youtube:player_client=android"]):
                 try:
                     output = _run(_yt_base() + extra + common + ["--", match], cancel, timeout=26)
                     direct = next((line.strip() for line in output.splitlines()
