@@ -19,7 +19,7 @@ class MusicProvider:
         local = Path(__file__).resolve().parents[1]
         desktop = local / "musicvault_core"
         if not desktop.is_dir():
-            desktop = root / ("windows" if sys.platform == "win32" else "linux")
+            desktop = root / "linux" / "musicvault_core"
         if not (desktop / "musicvault" / "streaming.py").is_file():
             raise RuntimeError("Ejecuta el bot desde el repositorio completo de MusicVault.")
         sys.path.insert(0, str(desktop))
