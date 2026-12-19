@@ -17,8 +17,8 @@ primary_region = 'iad'
   MUSICVAULT_FFMPEG = '/usr/bin/ffmpeg'
 
 [processes]
-  app = 'python main.py'
-  bot = 'python main.py'
+  app = 'sh docker-entrypoint.sh'
+  bot = 'sh docker-entrypoint.sh'
 
 [[mounts]]
   source = 'musicvault_data'
