@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 class MusicProvider:
     def __init__(self):
         base = Path(__file__).resolve().parents[1]
-        desktop = base / ("windows" if sys.platform == "win32" else "linux") / "musicvault"
+        desktop = base / ("windows" if sys.platform == "win32" else "linux")
         if not desktop.is_dir():
             raise RuntimeError("Ejecuta el bot desde el repositorio completo de MusicVault.")
         sys.path.insert(0, str(desktop))
