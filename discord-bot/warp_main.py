@@ -20,6 +20,14 @@ if __name__ == '__main__':
         result = subprocess.run([sys.executable, str(setup)], check=False)
         if result.returncode != 0:
             raise SystemExit(f'warp_setup.py failed with exit code {result.returncode}')
+    # Auto-detect ffmpeg via imageio-ffmpeg if not set in .env
+    if not os.environ.get('MUSICVAULT_FFMPEG'):
+        try:
+            from imageio_ffmpeg import get_ffmpeg_exe
+            os.environ['MUSICVAULT_FFMPEG'] = get_ffmpeg_exe()
+            print(f'FFmpeg auto-detected: {os.environ["MUSICVAULT_FFMPEG"]}', flush=True)
+        except Exception:
+            print('WARNING: imageio-ffmpeg not available; set MUSICVAULT_FFMPEG manually in .env', flush=True)
     with WarpProxy():
         os.environ['MUSICVAULT_MEDIA_PROXY'] = PROXY
         os.environ['MUSICVAULT_HTTP_PROXY'] = PROXY
