@@ -1,10 +1,16 @@
 """Reuse MusicVault without importing Qt or touching the desktop library."""
+import logging
 import os
 from pathlib import Path
 import re
 import sys
 import threading
+import time
 from urllib.parse import parse_qs, urlparse
+
+from .cache import CombinedCache
+
+log = logging.getLogger(__name__)
 
 
 class MusicProvider:
@@ -14,19 +20,19 @@ class MusicProvider:
         desktop = local / "musicvault_core"
         if not desktop.is_dir():
             desktop = root / ("windows" if sys.platform == "win32" else "linux")
-        if not (desktop / "musicvault/streaming.py").is_file():
+        if not (desktop / "streaming.py").is_file():
             raise RuntimeError("Ejecuta el bot desde el repositorio completo de MusicVault.")
         sys.path.insert(0, str(desktop))
-        # A dedicated database/cache: never write into the desktop user's library.
         directory = Path(os.environ.get("MUSICVAULT_BOT_DATA_DIR", local / ".data")).expanduser().resolve()
         os.environ["MUSICVAULT_DATA_DIR"] = str(directory)
-        from musicvault.database import Database
-        from musicvault.streaming import StreamingService, youtube_search
-        from musicvault.models import Track
+from database import Database
+from streaming import StreamingService, youtube_search
+from models import Track
         self.engine_lock = threading.Lock()
         self.track_type = Track
         self.search_youtube = youtube_search
         self.streaming = StreamingService(Database(directory / "bot.sqlite3"))
+        self.cache = CombinedCache(directory / "bot-cache")
 
     def search(self, query, cancel):
         return self.search_many(query, cancel, limit=1)[0]
@@ -57,8 +63,37 @@ class MusicProvider:
             raise ValueError("No se encontraron canciones.")
         return tracks[:limit]
 
-    def resolve(self, track, cancel):
-        return self._engine_call(lambda: self.streaming.resolve(track, cancel), cancel)
+    def resolve(self, track, cancel, force_refresh=False):
+        if not force_refresh:
+            cached = self.cache.get_stream_url(track)
+            if cached:
+                log.debug("Cache hit for %s", track.id)
+                return cached
+
+        max_retries = 3
+        last_error = None
+        for attempt in range(max_retries):
+            if cancel.is_set():
+                raise RuntimeError("Operación cancelada.")
+            try:
+                url = self._engine_call(lambda: self.streaming.resolve(track, cancel), cancel)
+                self.cache.put_stream_url(track, url)
+                log.debug("Resolved %s on attempt %d", track.id, attempt + 1)
+                return url
+            except Exception as e:
+                last_error = e
+                log.warning("Resolve attempt %d/%d failed for %s: %s", attempt + 1, max_retries, track.id, e)
+                if attempt < max_retries - 1:
+                    time.sleep(1 * (attempt + 1))
+                    continue
+                self.cache.stream_cache.delete(track)
+                break
+        raise last_error or RuntimeError(f"No se pudo resolver «{track.title}» tras {max_retries} intentos")
+
+    def resolve_fresh(self, track, cancel):
+        """Force resolve a fresh URL, bypassing cache."""
+        self.cache.invalidate_stream_url(track)
+        return self.resolve(track, cancel, force_refresh=True)
 
     def _engine_call(self, operation, cancel):
         while not self.engine_lock.acquire(timeout=0.1):
