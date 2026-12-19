@@ -250,7 +250,7 @@ class StreamingService:
                 "bestaudio/best",
                 "best",
             ]
-            clients = ["web_embedded", "android", "web_safari", "ios"]
+            clients = ["web_embedded", "android", "web_safari", "ios", "mweb"]
             errors = []
             for client in clients:
                 for extra in ([f"--extractor-args", f"youtube:player_client={client},skip=hls,dash"], [f"--extractor-args", f"youtube:player_client={client}"]):
