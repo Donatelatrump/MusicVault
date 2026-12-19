@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 
-ARG CACHE_BUST=5
+ARG CACHE_BUST=7
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -15,7 +15,8 @@ WORKDIR /app
 
 # NewPipeExtractor runtime: Java bridge + dependency jars
 RUN mkdir -p linux/runtime/newpipe/lib
-RUN wget -q https://jitpack.io/com/github/teamnewpipe/newpipeextractor/0.26.5/newpipeextractor-0.26.5.jar -O linux/runtime/newpipe/lib/newpipeextractor.jar
+RUN wget -q https://jitpack.io/com/github/teamnewpipe/newpipeextractor/v0.27.2/newpipeextractor-v0.27.2.jar -O linux/runtime/newpipe/lib/newpipeextractor.jar || \
+    wget -q https://jitpack.io/com/github/teamnewpipe/newpipeextractor/0.27.2/newpipeextractor-0.27.2.jar -O linux/runtime/newpipe/lib/newpipeextractor.jar
 RUN wget -q https://jitpack.io/com/github/TeamNewPipe/nanojson/e9d656ddb49a412a5a0a5d5ef20ca7ef09549996/nanojson-e9d656ddb49a412a5a0a5d5ef20ca7ef09549996.jar -O linux/runtime/newpipe/lib/nanojson.jar
 RUN wget -q https://repo.maven.apache.org/maven2/org/jsoup/jsoup/1.22.2/jsoup-1.22.2.jar -O linux/runtime/newpipe/lib/jsoup.jar
 RUN wget -q https://repo.maven.apache.org/maven2/org/mozilla/rhino/1.8.1/rhino-1.8.1.jar -O linux/runtime/newpipe/lib/rhino.jar

@@ -10,8 +10,14 @@ import org.schabi.newpipe.extractor.search.SearchInfo;
 import org.schabi.newpipe.extractor.playlist.*;
 import org.schabi.newpipe.extractor.stream.*;
 
-/** Desktop adapter for the same NewPipeExtractor 0.26.5 used by Android. */
+/** Desktop adapter for NewPipeExtractor 0.27.2 with cookie support to bypass YouTube bot detection. */
 public final class MusicVaultNewPipe {
+    private static final String[] USER_AGENTS = {
+        "Mozilla/5.0 (Linux; Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0",
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    };
+
     private static final class HttpDownloader extends Downloader {
         @Override public Response execute(Request request) throws IOException {
             URL url = new URL(request.url());
@@ -25,10 +31,24 @@ public final class MusicVaultNewPipe {
             } else {
                 connection = (HttpURLConnection) url.openConnection();
             }
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(10000);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(15000);
             connection.setRequestMethod(request.httpMethod());
-            connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0");
+            connection.setRequestProperty("User-Agent", USER_AGENTS[new Random().nextInt(USER_AGENTS.length)]);
+            connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+            connection.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+            connection.setRequestProperty("Accept-Encoding", "gzip, deflate, br");
+            connection.setRequestProperty("DNT", "1");
+            connection.setRequestProperty("Connection", "keep-alive");
+            connection.setRequestProperty("Upgrade-Insecure-Requests", "1");
+            connection.setRequestProperty("Sec-Fetch-Dest", "document");
+            connection.setRequestProperty("Sec-Fetch-Mode", "navigate");
+            connection.setRequestProperty("Sec-Fetch-Site", "none");
+            connection.setRequestProperty("Sec-Fetch-User", "?1");
+            String cookies = System.getenv("MUSICVAULT_NEWPIPE_COOKIES");
+            if (cookies != null && !cookies.isBlank()) {
+                connection.setRequestProperty("Cookie", cookies);
+            }
             Request.getHeadersFromLocalization(request.localization()).forEach((key, values) -> {
                 for (String value : values) connection.addRequestProperty(key, value);
             });
@@ -36,7 +56,6 @@ public final class MusicVaultNewPipe {
                 connection.setRequestProperty(key, values.isEmpty() ? "" : values.get(0));
                 for (int i = 1; i < values.size(); i++) connection.addRequestProperty(key, values.get(i));
             });
-            connection.setRequestProperty("Accept-Encoding", "gzip");
             try {
                 byte[] body = request.dataToSend();
                 if (body != null) {
@@ -49,8 +68,8 @@ public final class MusicVaultNewPipe {
                 if (raw != null) {
                     try (InputStream in = "gzip".equalsIgnoreCase(connection.getContentEncoding())
                             ? new GZIPInputStream(raw) : raw) {
-                        byte[] data = in.readNBytes(16 * 1024 * 1024 + 1);
-                        if (data.length > 16 * 1024 * 1024) throw new IOException("YouTube response too large");
+                        byte[] data = in.readNBytes(32 * 1024 * 1024 + 1);
+                        if (data.length > 32 * 1024 * 1024) throw new IOException("YouTube response too large");
                         text = new String(data, StandardCharsets.UTF_8);
                     }
                 }
@@ -83,7 +102,7 @@ public final class MusicVaultNewPipe {
             NewPipe.init(new HttpDownloader());
             String mode = arguments[0];
             if (mode.equals("health")) {
-                System.out.println("{\"extractor\":\"NewPipeExtractor\",\"version\":\"0.26.5\"}");
+                System.out.println("{\"extractor\":\"NewPipeExtractor\",\"version\":\"0.27.2\"}");
                 return;
             }
             String query = arguments[1];

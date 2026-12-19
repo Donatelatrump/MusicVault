@@ -305,7 +305,15 @@ class StreamingService:
                 except StreamCancelled:
                     raise
                 except Exception as exc:
-                    log.warning("NewPipe resolve failed for %s: %s", track.id, exc)
+                    msg = str(exc).lower()
+                    if "signinconfirmnotbot" in msg or "login_required" in msg or "html document" in msg:
+                        has_cookies = bool(os.environ.get("MUSICVAULT_NEWPIPE_COOKIES"))
+                        log.warning("NewPipe blocked by YouTube bot detection for %s (cookies=%s). Falling back to yt-dlp.",
+                                    track.id, has_cookies)
+                        if not has_cookies:
+                            log.warning("  Tip: set MUSICVAULT_NEWPIPE_COOKIES env var with YouTube cookies to bypass bot detection.")
+                    else:
+                        log.warning("NewPipe resolve failed for %s: %s", track.id, exc)
             formats = [
                 "bestaudio[acodec=opus]/bestaudio/best",
                 "bestaudio[ext=webm]/bestaudio/best",
