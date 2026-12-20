@@ -6,11 +6,12 @@ import tarfile
 from pathlib import Path
 from musicvault_discord.warp import WarpProxy, PROXY
 
-# Posibles ubicaciones del JRE portable (descomprimido de jre21.tar.gz)
+# Posibles ubicaciones del ejecutable Java (portable o sistema)
 JAVA_CANDIDATES = [
     Path('/home/container/jre/bin/java'),
     Path('/home/jre/bin/java'),
     Path('./jre/bin/java'),
+    Path('/home/container/jdk-21.0.5+11-jre/bin/java'),
     Path(os.environ.get('MUSICVAULT_NEWPIPE_JAVA', '/usr/bin/java')),
 ]
 
@@ -36,11 +37,29 @@ LIB_DIR_CANDIDATES = [
 ]
 
 
+def _scan_for_java(base: Path):
+    """Busca recursivamente cualquier bin/java bajo base (para JRE portable extraído)."""
+    try:
+        for entry in base.iterdir():
+            java_bin = entry / 'bin' / 'java'
+            if java_bin.is_file():
+                return java_bin
+    except Exception:
+        pass
+    return None
+
+
 def find_java():
-    """Busca un ejecutable de Java en las rutas candidatas."""
+    """Busca un ejecutable de Java en rutas candidatas y directorios extraídos."""
     for p in JAVA_CANDIDATES:
         if p.is_file():
             return p
+    # Buscar en directorios padre comunes (después de extraer tar.gz)
+    search_roots = [Path('/home/container'), Path('/home'), Path('./'), Path.home()]
+    for root in search_roots:
+        java = _scan_for_java(root)
+        if java:
+            return java
     return None
 
 
