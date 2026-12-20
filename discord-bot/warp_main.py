@@ -153,6 +153,9 @@ if __name__ == '__main__':
             print('WARNING: imageio-ffmpeg not available; set MUSICVAULT_FFMPEG manually in .env', flush=True)
     # Verificar/instalar Java para NewPipe
     ensure_java()
+    bridge = find_bridge()
+    if bridge:
+        os.environ['MUSICVAULT_NEWPIPE_DIR'] = str(bridge.parent)
     ensure_newpipe_bridge()
     with WarpProxy():
         os.environ['MUSICVAULT_MEDIA_PROXY'] = PROXY
