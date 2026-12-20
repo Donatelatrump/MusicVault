@@ -216,7 +216,14 @@ def _youtube_track(item):
 
 
 def youtube_search(query, cancel=None, limit=20):
-    """YouTube search: yt-dlp only."""
+    """YouTube search: NewPipe first, yt-dlp fallback."""
+    try:
+        tracks = _newpipe_search(query, limit)
+        if tracks:
+            log.info("youtube_search: NewPipe OK (%d tracks)", len(tracks))
+            return tracks
+    except Exception as exc:
+        log.warning("youtube_search: NewPipe failed: %s", exc)
     command = _yt_base() + ["--flat-playlist", "--dump-json", "--skip-download",
                             "--playlist-end", str(limit), "--", f"ytsearch{limit}:{query}"]
     output = _run(command, cancel, timeout=24)
@@ -340,6 +347,16 @@ class StreamingService:
         cached = self.db.cache_get(cache_key, MATCH_TTL)
         if isinstance(cached, str) and cached.startswith("http"):
             return cached
+        # Try NewPipe first for match
+        try:
+            query = " ".join(part for part in (track.artist, track.title, "audio") if part).strip()
+            np_tracks = _newpipe_search(query, limit=5)
+            if np_tracks:
+                match = np_tracks[0].url or f"https://www.youtube.com/watch?v={np_tracks[0].source_id}"
+                self.db.cache_put(cache_key, match)
+                return match
+        except Exception as exc:
+            log.warning("StreamingService.match: NewPipe failed: %s", exc)
         query = " ".join(part for part in (track.artist, track.title, "audio") if part).strip()
         command = _yt_base() + ["--flat-playlist", "--skip-download", "--print", "%(webpage_url)s",
                                 "--", "ytsearch1:" + query]
@@ -369,8 +386,17 @@ class StreamingService:
                 marker = "v="
                 if marker in match:
                     video_id = match.split(marker, 1)[1].split("&", 1)[0]
+            # Try NewPipe resolve first for direct audio URL
             if video_id:
-                log.info("StreamingService.resolve: yt-dlp only for %s (%s)", track.id, track.title)
+                try:
+                    np_url = _newpipe_resolve_url(video_id)
+                    if np_url:
+                        log.info("StreamingService.resolve: NewPipe OK for %s (%s)", track.id, track.title)
+                        self._url_put(track, np_url)
+                        return np_url
+                except Exception as exc:
+                    log.warning("StreamingService.resolve: NewPipe failed for %s: %s", track.id, exc)
+            log.info("StreamingService.resolve: yt-dlp fallback for %s (%s)", track.id, track.title)
             formats = [
                 "bestaudio[acodec=opus]/bestaudio/best",
                 "bestaudio[ext=webm]/bestaudio/best",
