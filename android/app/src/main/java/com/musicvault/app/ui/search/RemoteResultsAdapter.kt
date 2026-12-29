@@ -28,6 +28,8 @@ import com.musicvault.app.catalog.CatalogPlaylist
 import com.musicvault.app.catalog.CatalogTrack
 import com.musicvault.app.catalog.CoverImageCache
 import com.musicvault.app.ui.NativeAccessibility
+import com.musicvault.app.jams.JamTrackFeedback
+import com.musicvault.app.jams.JamTrackStatus
 import kotlin.math.roundToInt
 
 sealed interface RemoteResultItem {
@@ -46,7 +48,7 @@ sealed interface RemoteResultItem {
     }
 }
 
-enum class MoreAction { QUEUE, ALBUM, DOWNLOAD, CANCEL_DOWNLOAD, DELETE, RADIO }
+enum class MoreAction { QUEUE, ALBUM, DOWNLOAD, CANCEL_DOWNLOAD, DELETE, RADIO, FAVORITE }
 
 class RemoteResultsAdapter(
     private val onAlbumClick: (CatalogAlbum) -> Unit,
@@ -61,6 +63,8 @@ class RemoteResultsAdapter(
     private var progress: Map<String, Int> = emptyMap()
     private var selectedTrackId: String? = null
     private var isPlaying: Boolean = false
+    private var jamFeedback: Map<String, JamTrackFeedback> = emptyMap()
+    private var favoriteIds: Set<String> = emptySet()
     private val positionByLocalId = HashMap<String, Int>(128)
 
     init {
@@ -99,38 +103,50 @@ class RemoteResultsAdapter(
         }
     }
 
-    fun updateState(
+    internal fun updateState(
         downloadedIds: Set<String>,
         progress: Map<String, Int>,
         selectedTrackId: String?,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        jamFeedback: Map<String, JamTrackFeedback> = emptyMap(),
+        favoriteIds: Set<String> = emptySet()
     ) {
         if (this.downloadedIds === downloadedIds &&
             this.progress === progress &&
             this.selectedTrackId == selectedTrackId &&
-            this.isPlaying == isPlaying
+            this.isPlaying == isPlaying && this.jamFeedback == jamFeedback &&
+            this.favoriteIds === favoriteIds
         ) return
         if (this.downloadedIds == downloadedIds &&
             this.progress == progress &&
             this.selectedTrackId == selectedTrackId &&
-            this.isPlaying == isPlaying
+            this.isPlaying == isPlaying && this.jamFeedback == jamFeedback &&
+            this.favoriteIds == favoriteIds
         ) return
 
         val oldDownloadedIds = this.downloadedIds
         val oldProgress = this.progress
         val oldSelectedTrackId = this.selectedTrackId
+        val oldJamFeedback = this.jamFeedback
+        val oldFavoriteIds = this.favoriteIds
+        this.jamFeedback = jamFeedback
 
         this.downloadedIds = downloadedIds
         this.progress = progress
         this.selectedTrackId = selectedTrackId
         this.isPlaying = isPlaying
+        this.favoriteIds = favoriteIds
 
         if (positionByLocalId.isNotEmpty()) {
-            val changedIds = HashSet<String>(oldProgress.size + progress.size + oldDownloadedIds.size + downloadedIds.size + 2)
+            val changedIds = HashSet<String>(oldProgress.size + progress.size + oldDownloadedIds.size + downloadedIds.size + oldFavoriteIds.size + favoriteIds.size + 2)
             changedIds.addAll(oldProgress.keys)
             changedIds.addAll(progress.keys)
+            changedIds.addAll(oldJamFeedback.keys)
+            changedIds.addAll(jamFeedback.keys)
             changedIds.addAll(oldDownloadedIds)
             changedIds.addAll(downloadedIds)
+            changedIds.addAll(oldFavoriteIds)
+            changedIds.addAll(favoriteIds)
             oldSelectedTrackId?.let(changedIds::add)
             selectedTrackId?.let(changedIds::add)
             changedIds.forEach { localId ->
@@ -184,6 +200,7 @@ class RemoteResultsAdapter(
                 progress,
                 selectedTrackId,
                 isPlaying,
+                jamFeedback,
                 payload != null
             )
         }
@@ -252,7 +269,7 @@ class RemoteResultsAdapter(
         }
     }
 
-    private class TrackHolder(
+    private inner class TrackHolder(
         context: Context,
         private val onClick: (CatalogTrack) -> Unit,
         private val onCancel: (String) -> Unit,
@@ -298,6 +315,7 @@ class RemoteResultsAdapter(
             progress: Map<String, Int>,
             selectedTrackId: String?,
             isPlaying: Boolean,
+            jamFeedback: Map<String, JamTrackFeedback>,
             stateOnly: Boolean
         ) {
             track = value
@@ -314,8 +332,19 @@ class RemoteResultsAdapter(
                 description.visibility = if (description.text.isNullOrBlank()) View.GONE else View.VISIBLE
                 loadCover(itemView.context, image, value.coverUri, 56)
             }
-            progressBar.visibility = if (downloading) View.VISIBLE else View.GONE
-            if (downloading) progressBar.progress = (p ?: 0).coerceIn(0, 100)
+            val feedback = jamFeedback[localId]?.status
+            val preparing = feedback == JamTrackStatus.LOADING
+            progressBar.isIndeterminate = preparing
+            progressBar.visibility = if (downloading || preparing) View.VISIBLE else View.GONE
+            if (downloading && !preparing) progressBar.progress = (p ?: 0).coerceIn(0, 100)
+            description.text = when (feedback) {
+                JamTrackStatus.LOADING -> itemView.context.getString(R.string.jams_preparing_track)
+                JamTrackStatus.ADDED -> itemView.context.getString(R.string.jams_track_added)
+                JamTrackStatus.FAILED -> itemView.context.getString(R.string.jams_track_failed)
+                else -> value.description.orEmpty()
+            }
+            description.visibility = if (description.text.isBlank()) View.GONE else View.VISIBLE
+            description.setTextColor(Color.parseColor(if (feedback == JamTrackStatus.FAILED) "#D96A55" else "#E0A458"))
 
             // Row tap is now the universal playback action (local or streaming).
             // The trailing affordance is always the overflow menu; download is
@@ -324,7 +353,7 @@ class RemoteResultsAdapter(
             more.visibility = View.VISIBLE
             more.setDotsColor(Color.parseColor("#F1EAD9"))
             play.mode = if (isPlaying && selectedTrackId == localId) StyledPlayButton.Mode.PAUSE else StyledPlayButton.Mode.PLAY
-            title.setTextColor(if (isPlaying && selectedTrackId == localId) Color.parseColor("#E0A458") else Color.parseColor("#F1EAD9"))
+            title.setTextColor(if (preparing || selectedTrackId == localId) Color.parseColor("#E0A458") else Color.parseColor("#F1EAD9"))
             val active = isPlaying && selectedTrackId == localId
             val playbackLabel = if (active) itemView.context.getString(R.string.ui_pausar_8e0f5e) else itemView.context.getString(R.string.ui_reproducir_d1a188)
             val state = buildList {
@@ -335,6 +364,8 @@ class RemoteResultsAdapter(
             NativeAccessibility.describe(itemView, "${value.title}, ${buildSubtitle(value)}", state,
                 clickLabel = itemView.context.getString(R.string.ui_reproducir_cancion_e47bd3), actions = buildList {
                     add(NativeAccessibility.Action(playbackLabel) { onPlayToggle(value) })
+                    val isFav = localId in favoriteIds
+                    add(NativeAccessibility.Action(if (isFav) itemView.context.getString(R.string.ui_quitar_de_me_gusta_d81660) else itemView.context.getString(R.string.ui_me_gusta_f3b81e)) { onMoreAction(value, MoreAction.FAVORITE) })
                     add(NativeAccessibility.Action(itemView.context.getString(R.string.ui_agregar_a_cola_ca3388)) { onMoreAction(value, MoreAction.QUEUE) })
                     if (!downloaded) add(NativeAccessibility.Action(if (downloading) itemView.context.getString(R.string.ui_cancelar_descarga_f42d93) else itemView.context.getString(R.string.ui_descargar_8b98cb)) {
                         if (downloading) onCancel(localId) else onMoreAction(value, MoreAction.DOWNLOAD)
@@ -453,10 +484,12 @@ class RemoteResultsAdapter(
                 }
             })
         }
+        val localId = "${track.provider}:recording:${track.id}"
+        val isFav = localId in favoriteIds
+        addItem(if (isFav) context.getString(R.string.ui_quitar_de_me_gusta_d81660) else context.getString(R.string.ui_me_gusta_f3b81e), MoreAction.FAVORITE)
         addItem(context.getString(R.string.ui_agregar_a_cola_de_reproduccion_f8c617), MoreAction.QUEUE)
         addItem(context.getString(R.string.ui_agregar_a_album_7c4ad3), MoreAction.ALBUM)
         addItem(context.getString(R.string.ui_iniciar_radio_de_esta_cancion_cc8ac4), MoreAction.RADIO)
-        val localId = "${track.provider}:recording:${track.id}"
         when {
             localId in downloadedIds -> addItem(context.getString(R.string.ui_eliminar_cancion_descargada_8c5b0a), MoreAction.DELETE)
             progress.containsKey(localId) -> addItem(context.getString(R.string.ui_cancelar_descarga_f42d93), MoreAction.CANCEL_DOWNLOAD)

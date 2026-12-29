@@ -230,7 +230,7 @@ internal fun SpotifyClipboardNotice(
                     color = VaultColors.TextSecondary,
                     fontSize = if (hybrid) 9.sp else 11.sp,
                     fontFamily = if (hybrid) VaultFonts.Mono else VaultFonts.Body,
-                    letterSpacing = if (hybrid) 0.6.sp else 0.sp,
+                    letterSpacing = 0.sp,
                     maxLines = 1
                 )
             }
@@ -270,13 +270,18 @@ fun MusicVaultApp(
     onAppReadyForPermissions: () -> Unit = {}
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
+    val devicePlaying by vm.isPlaying.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
     val offlinePlayableIds by vm.offlinePlayableIds.collectAsStateWithLifecycle()
     val albumDownloads by vm.albumDownloads.collectAsStateWithLifecycle()
     val favoriteIds = state.favoriteIds
+    val incomingJamLink by vm.jamLink.collectAsStateWithLifecycle()
+    val jamRoom by vm.jams.state.collectAsStateWithLifecycle()
+    val jamContacts by vm.jamFriends.state.collectAsStateWithLifecycle()
+    val isPlaying = if (jamRoom.active) jamRoom.playback.playing else devicePlaying
     val downloadDirLabel by vm.downloadDirLabel.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val appUpdates: com.musicvault.app.updates.AppUpdateViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val rootView = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     // SAF directory picker for the user-selected download destination.
@@ -284,6 +289,7 @@ fun MusicVaultApp(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let(vm::chooseDownloadTree) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showJams by rememberSaveable { mutableStateOf(false) }
     var libraryPermissionRequested by rememberSaveable { mutableStateOf(false) }
     var showSpotifyLogin by rememberSaveable { mutableStateOf(false) }
     val searchState = remember(
@@ -385,6 +391,32 @@ fun MusicVaultApp(
         return
     }
 
+    LaunchedEffect(incomingJamLink, jamRoom.active, jamRoom.roomCode, jamRoom.busy, jamContacts.busy, isOnline, onboardingFinishing) {
+        val link = incomingJamLink ?: return@LaunchedEffect
+        showJams = true
+        showSettings = false
+        vm.closeFullPlayer()
+        if (!isOnline || onboardingFinishing) return@LaunchedEffect
+        when (link.kind) {
+            com.musicvault.app.jams.JamInvitation.Kind.ROOM -> {
+                if (jamRoom.roomCode == link.code) vm.consumeJamLink()
+                else if (!jamRoom.active && !jamRoom.busy) { vm.jams.joinRoom(link.code); vm.consumeJamLink() }
+            }
+            com.musicvault.app.jams.JamInvitation.Kind.FRIEND -> {
+                if (!jamContacts.busy) { vm.jamFriends.requestFromLink(link.code); vm.consumeJamLink() }
+            }
+        }
+    }
+    val switchRoomLink = incomingJamLink?.takeIf { it.kind == com.musicvault.app.jams.JamInvitation.Kind.ROOM &&
+        jamRoom.active && it.code != jamRoom.roomCode && !jamRoom.busy }
+    if (switchRoomLink != null) AlertDialog(onDismissRequest = vm::consumeJamLink,
+        title = { Text(stringResource(R.string.jams_switch_room)) },
+        text = { Text(stringResource(if (jamRoom.isHost) R.string.jams_switch_host else R.string.jams_switch_guest)) },
+        confirmButton = { TextButton(onClick = vm.jams::leave) { Text(stringResource(R.string.jams_join)) } },
+        dismissButton = { TextButton(onClick = vm::consumeJamLink) { Text(stringResource(R.string.jams_cancel)) } })
+
+    AppUpdateHost(appUpdates, online = isOnline, enabled = !onboardingFinishing)
+
     // Android only exposes clipboard contents while an app is in the foreground.
     // Register for exactly that lifecycle window and also inspect once on resume.
     DisposableEffect(context, lifecycleOwner, rootView, state.spotifyConnected) {
@@ -476,7 +508,7 @@ fun MusicVaultApp(
         bottomBar = {
             if (!state.fullPlayer && !showSettings) {
                 Column {
-                    state.selectedTrack?.let {
+                    if (!showJams) state.selectedTrack?.let {
                         MiniPlayer(
                             track = it,
                             isPlaying = isPlaying,
@@ -491,15 +523,20 @@ fun MusicVaultApp(
                     BottomBar(
                         section = state.section,
                         hybrid = state.appDesign == APP_DESIGN_HYBRID,
-                        onSelect = vm::selectSection
+                        onSelect = { showJams = false; vm.selectSection(it) }
                     )
                 }
             }
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            if (showSettings && !state.fullPlayer) {
+            if (showJams && !state.fullPlayer) {
+                androidx.activity.compose.BackHandler { showJams = false }
+                JamsScreen(vm.jams, vm.jamFriends, state.selectedTrack, vm::searchJamSongs,
+                    onOpenRoom = { vm.openJamLink(com.musicvault.app.jams.JamInvitation.roomUrl(it)) }, favoriteIds = state.favoriteIds, playlists = state.playlists, onAddToPlaylist = vm::addTrackToPlaylist, onFavorite = vm::toggleFavorite) { showJams = false }
+            } else if (showSettings && !state.fullPlayer) {
                 SettingsScreen(
+                    appUpdates = appUpdates,
                     crossfadeSeconds = state.crossfadeSeconds,
                     playerStyle = state.playerStyle,
                     appDesign = state.appDesign,
@@ -529,7 +566,7 @@ fun MusicVaultApp(
                             when {
                                 state.section == AppSection.SEARCH -> "Buscar"
                                 state.section == AppSection.LIBRARY -> stringResource(com.musicvault.app.R.string.ui_biblioteca_497ac5)
-                                state.section == AppSection.PLAYLISTS -> stringResource(com.musicvault.app.R.string.ui_listas_2a4d9a)
+                                state.section == AppSection.PLAYLISTS -> "Playlists"
                                 else -> "MusicVault"
                             },
                             color = VaultColors.TextPrimary,
@@ -539,6 +576,7 @@ fun MusicVaultApp(
                             letterSpacing = (-0.75).sp,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(onClick = { showJams = true }) { Text("JAMS"); if (jamContacts.requests.isNotEmpty() || jamContacts.invitations.isNotEmpty()) Badge(Modifier.padding(start = 5.dp)) }
                         Box(
                             Modifier
                                 .size(if (state.appDesign == APP_DESIGN_HYBRID) 44.dp else 34.dp)
@@ -1621,7 +1659,7 @@ internal fun BottomBar(section: AppSection, hybrid: Boolean, onSelect: (AppSecti
             BottomBarItem(AppSection.LIBRARY, stringResource(com.musicvault.app.R.string.ui_biblioteca_0b4762), section, hybrid, onSelect) {
                 Icon(if (section == AppSection.LIBRARY) VaultIcons.LibraryMusic else VaultIcons.LibraryMusicOutline, null)
             }
-            BottomBarItem(AppSection.PLAYLISTS, stringResource(com.musicvault.app.R.string.ui_albumes_fca454), section, hybrid, onSelect) {
+            BottomBarItem(AppSection.PLAYLISTS, "Playlists", section, hybrid, onSelect) {
                 Icon(if (section == AppSection.PLAYLISTS) VaultIcons.QueueMusic else VaultIcons.QueueMusicOutline, null)
             }
         }
@@ -1687,7 +1725,7 @@ internal fun RowScope.BottomBarItem(
             fontFamily = VaultFonts.Mono,
             fontWeight = if (active && hybrid) FontWeight.Bold else if (active) FontWeight.Medium else FontWeight.Normal,
             color = if (active) VaultColors.TextPrimary else VaultColors.TextTertiary,
-            letterSpacing = 0.8.sp
+            letterSpacing = 0.sp
         )
     }
 }
@@ -1917,8 +1955,7 @@ internal fun TrackActionsMenu(
                 setPadding(inset, inset, inset, inset)
                 val shape = android.graphics.drawable.GradientDrawable().apply {
                     cornerRadius = 16 * density
-                    setColor(android.graphics.Color.rgb(30, 27, 24))
-                    setStroke(density.roundToInt().coerceAtLeast(1), android.graphics.Color.rgb(50, 44, 37))
+                    setColor(android.graphics.Color.TRANSPARENT)
                 }
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(android.graphics.Color.argb(50, 224, 164, 88)),

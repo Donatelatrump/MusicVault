@@ -5,6 +5,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
+
 android {
     namespace = "com.musicvault.app"
     compileSdk = 36
@@ -13,8 +15,8 @@ android {
         applicationId = "com.musicvault.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.6.3"
+        versionCode = 48
+        versionName = "0.6.25"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-proguard-rules.pro")
 
@@ -106,6 +108,11 @@ composeCompiler {
 }
 
 dependencies {
+    // Pinned to Firebase's Kotlin 2.0-compatible generation; no Analytics dependency.
+    implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-database")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     // Keep the runtime Kotlin libraries on the same line as the compiler/KSP.
     // This prevents a transitive dependency from silently pulling Kotlin 2.2.x
     // into a project still compiled with Kotlin 2.0.21.
@@ -162,16 +169,15 @@ dependencies {
     // HTTP/2 + HTTP/3/QUIC without bundling the ~8 MB embedded Cronet binary.
     implementation("com.google.android.gms:play-services-cronet:18.1.1")
 
-    // Native/JVM-first YouTube resolver. NewPipeExtractor handles the primary
-    // stream URL extraction; yt-dlp remains a compatibility fallback.
+    // Native/JVM-first YouTube resolver. NewPipeExtractor handles all
+    // YouTube search, match, and stream URL extraction.
     implementation("com.github.teamnewpipe:newpipeextractor:0.26.5")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.3")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // youtube-dl android
-    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    // FFmpeg (native) used by AudioTagger for ID3/MP4 metadata embedding.
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 }
 
