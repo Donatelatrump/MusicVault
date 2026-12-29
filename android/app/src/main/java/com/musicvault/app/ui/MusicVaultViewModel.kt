@@ -29,8 +29,6 @@ import com.musicvault.app.catalog.YouTubeMetadataProvider
 import com.musicvault.app.data.*
 import com.musicvault.app.library.LocalAudioScanner
 import com.musicvault.app.lyrics.LyricLine
-import com.musicvault.app.lyrics.LyricsLocalStore
-import com.musicvault.app.lyrics.LyricsProvider
 import com.musicvault.app.network.ConnectivityMonitor
 import com.musicvault.app.permissions.StoragePermissions
 import com.musicvault.app.player.AudioEffects
@@ -43,12 +41,7 @@ import com.musicvault.app.providers.NewPipeStreamResolver
 import com.musicvault.app.download.DownloadEvents
 import com.musicvault.app.download.DownloadQueue
 import com.musicvault.app.spotify.SpotifyLink
-import com.musicvault.app.spotify.SpotifyLinkKind
-import com.musicvault.app.spotify.SpotifyLinks
 import com.musicvault.app.spotify.SpotifyPlaylist
-import com.musicvault.app.spotify.SpotifySessionStore
-import com.musicvault.app.spotify.SpotifySongMirrorClient
-import com.musicvault.app.spotify.SpotifyTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -196,8 +189,6 @@ class MusicVaultViewModel(
         ?: (emptyList<Track>() to emptyList<Album>())
     private val djCachePreferences = appContext.getSharedPreferences("dj_precomputed_v1", Context.MODE_PRIVATE)
     @Volatile private var djRecommendationSnapshot = HomeRecommendationCache.load(djCachePreferences)
-    private val spotifySession = container.spotifySession
-    private val spotifyClient = container.spotifyClient
 
     private val _section = MutableStateFlow(savedState.get<String>("section")?.let { runCatching { AppSection.valueOf(it) }.getOrNull() } ?: AppSection.HOME)
     private val _search = MutableStateFlow("")
@@ -259,11 +250,6 @@ class MusicVaultViewModel(
     private val _scanning = MutableStateFlow(false)
     private val _providerMessage = MutableStateFlow<String?>(null)
     private val _errorMessage = MutableStateFlow<String?>(null)
-    private val _spotifyConnected = MutableStateFlow(spotifySession.isConfigured())
-    private val _spotifyOffer = MutableStateFlow<SpotifyLink?>(null)
-    private val _spotifyImporting = MutableStateFlow(false)
-    private val _spotifyPlaylistReview = MutableStateFlow<SpotifyPlaylist?>(null)
-    private var lastSpotifyClipboardUrl: String? = null
     private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val _albumDownloads = MutableStateFlow<Set<String>>(emptySet())
     private val favoriteIds = repository.favorites()
@@ -478,6 +464,26 @@ class MusicVaultViewModel(
     val offlineMode = AppPreferences.changes(appContext).map { it["offline_mode"] == true }.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getBoolean("offline_mode", false))
     val isOnline: StateFlow<Boolean> = combine(connectivityMonitor.isOnline, offlineMode) { online, offline -> online && !offline }.stateIn(viewModelScope, SharingStarted.Eagerly, connectivityMonitor.isOnline.value && !offlineMode.value)
     private val playbackCoordinator = PlaybackCoordinator(appContext) { isOnline.value }
+    private val lyricsCoordinator = LyricsCoordinator(appContext, database, viewModelScope, { isOnline.value }, ::showError)
+    private val spotifyCoordinator = SpotifyCoordinator(
+        repository = repository,
+        session = container.spotifySession,
+        client = container.spotifyClient,
+        scope = viewModelScope,
+        isOnline = { isOnline.value },
+        onMessage = ::showProvider,
+        onError = { showError(it) },
+        onTrackImported = { catalogTrack ->
+            _section.value = AppSection.SEARCH
+            _search.value = catalogTrack.title
+            _remoteAlbums.value = emptyList()
+            _remoteTracks.value = listOf(catalogTrack)
+        },
+        onPlaylistImported = { playlist ->
+            _section.value = AppSection.PLAYLISTS
+            openPlaylist(playlist)
+        }
+    )
     private val _offlineSearchResults = MutableStateFlow<List<Track>>(emptyList())
     val offlineSearchResults = _offlineSearchResults.asStateFlow()
     val offlinePlayableIds: StateFlow<Set<String>> = _offlinePlayableIds.asStateFlow()
@@ -560,94 +566,16 @@ class MusicVaultViewModel(
 
     // Lyrics for the full player. One request in flight, results cached per
     // track so re-opening the player (or replaying a track) never refetches.
-    private val _lyrics = MutableStateFlow(LyricsUiState())
-    val lyrics: StateFlow<LyricsUiState> = _lyrics.asStateFlow()
-    private var lyricsJob: Job? = null
-    private val lyricsCache = LinkedHashMap<String, LyricsUiState>()
+    val lyrics: StateFlow<LyricsUiState> = lyricsCoordinator.lyrics
 
-    private fun lyricsCacheKey(track: Track): String {
-        val exactVideoId = NewPipeStreamResolver.cachedYoutubeVideoId(track.id)
-            ?: track.sourceId?.takeIf { it.length == 11 }
-            ?: Regex("(?:[?&]v=|youtu\\.be/)([A-Za-z0-9_-]{11})")
-                .find(track.url.orEmpty())?.groupValues?.get(1)
-        return "${track.id}|${exactVideoId.orEmpty()}"
-    }
+    fun adjustLyricsOffset(track: Track, deltaMs: Long) =
+        lyricsCoordinator.adjustOffset(track, deltaMs)
 
-    private suspend fun fastestLyrics(track: Track, localReference: String?) =
-        com.musicvault.app.lyrics.DownloadLyrics.fetch(appContext, track, localReference)
+    fun importLyrics(track: Track, uri: android.net.Uri) =
+        lyricsCoordinator.importLyrics(track, uri)
 
-    fun adjustLyricsOffset(track: Track, deltaMs: Long) {
-        val key = "lyrics_offset_${track.id}"
-        preferences.edit().putLong(key, (preferences.getLong(key, 0L) + deltaMs).coerceIn(-30_000L, 30_000L)).apply()
-        loadLyrics(track, reloadLocal = true)
-    }
-
-    fun importLyrics(track: Track, uri: android.net.Uri) {
-        viewModelScope.launch {
-            try {
-                val parsed = withContext(Dispatchers.IO) {
-                    val raw = appContext.contentResolver.openInputStream(uri)?.use { input ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            require(output.size() + count <= 1_048_576) { "La letra supera 1 MB" }
-                            output.write(buffer, 0, count)
-                        }
-                        output.toByteArray().toString(Charsets.UTF_8)
-                    } ?: error("No se pudo abrir la letra")
-                    LyricsProvider.parseStoredLrc(raw)?.copy(origin = "user") ?: error("Letra vacía")
-                }
-                LyricsLocalStore.writeCached(appContext, track.id, parsed)
-                loadLyrics(track, reloadLocal = true)
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { showError(e.message ?: "No se pudo importar la letra") }
-        }
-    }
-
-    fun loadLyrics(track: Track, force: Boolean = false, reloadLocal: Boolean = false) {
-        if (!force && !reloadLocal && _lyrics.value.trackId == track.id &&
-            (_lyrics.value.loading || _lyrics.value.plain != null || _lyrics.value.synced.isNotEmpty())) return
-        lyricsJob?.cancel()
-        val cacheKey = lyricsCacheKey(track)
-        if (!force && !reloadLocal) lyricsCache[cacheKey]?.let { _lyrics.value = it; return }
-        _lyrics.value = LyricsUiState(trackId = track.id, loading = true)
-        lyricsJob = viewModelScope.launch {
-            var failure: String? = null
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    val reference = database.downloadRecordDao().get(track.id)?.path ?: track.audioUri
-                    val stored = if (force) null else LyricsLocalStore.readCached(appContext, track.id)
-                        ?: LyricsLocalStore.read(appContext, reference)?.takeIf {
-                            com.musicvault.app.lyrics.DownloadLyrics.canUseStoredLyrics(track.source, it)
-                        }
-                    val found = stored ?: if (isOnline.value) fastestLyrics(track, reference) else {
-                        failure = "Sin conexión. Esta canción todavía no tiene una letra guardada."
-                        null
-                    }
-                    found?.let {
-                        val trusted = LyricsProvider.keepOnlyTrustedSync(it, track.durationMs,
-                            exactTimeline = it.origin == "youtube" || it.origin == "user")
-                        LyricsLocalStore.writeCached(appContext, track.id, trusted)
-                        trusted
-                    }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { failure = "No se pudo consultar o guardar la letra. Reintenta."; null }
-            ensureActive()
-            val offset = preferences.getLong("lyrics_offset_${track.id}", 0L)
-            val state = when {
-                result == null || result.isEmpty -> LyricsUiState(trackId = track.id, notFound = true, message = failure)
-                result.instrumental -> LyricsUiState(trackId = track.id, notFound = true, message = "Canción instrumental: no tiene letra.")
-                else -> LyricsUiState(trackId = track.id, plain = result.plain,
-                    synced = result.synced.map { it.copy(timeMs = (it.timeMs + offset).coerceAtLeast(0L)) })
-            }
-            if (lyricsCache.size >= 40) lyricsCache.clear()
-            if (!state.notFound) lyricsCache[cacheKey] = state
-            _lyrics.value = state
-        }
-    }
+    fun loadLyrics(track: Track, force: Boolean = false, reloadLocal: Boolean = false) =
+        lyricsCoordinator.load(track, force, reloadLocal)
 
     // Related catalog tracks fetched for the artists the user has downloaded.
     // Refreshed once per downloaded-artist profile signature, not per screen visit.
@@ -1149,7 +1077,8 @@ class MusicVaultViewModel(
         _selectedPlaylistTracks, _selectedRemoteAlbum, _remoteAlbumTracks, _loadingRemoteAlbum,
         _selectedLocalAlbum, _selectedLocalAlbumTracks, _fullPlayer, _shuffle, _crossfadeSeconds,
         _searching, _scanning, _providerMessage, _errorMessage, favoriteIds, recentSearches, recommendations,
-        _playerStyle, _appDesign, _spotifyConnected, _spotifyOffer, _spotifyImporting, _spotifyPlaylistReview
+        _playerStyle, _appDesign, spotifyCoordinator.connected, spotifyCoordinator.offer,
+        spotifyCoordinator.importing, spotifyCoordinator.playlistReview
     ) { v ->
         val rec = v[24] as? Pair<*, *> ?: (emptyList<Track>() to emptyList<Album>())
         MusicUiState(
@@ -1574,167 +1503,20 @@ class MusicVaultViewModel(
         }
     }
 
-    fun inspectSpotifyClipboard(text: String?) {
-        val link = SpotifyLinks.findInText(text)
-        val canonical = link?.canonicalUrl
-        if (canonical == lastSpotifyClipboardUrl) return
-        lastSpotifyClipboardUrl = canonical
-        if (link == null) {
-            _spotifyOffer.value = null
-            return
-        }
-        // Keep the offer even when Spotify is disconnected. The link is still
-        // valid and useful; importSpotifyLink() will explain that the account
-        // must be connected instead of silently ignoring the clipboard.
-        viewModelScope.launch(Dispatchers.IO) {
-            val kind = if (link.kind == SpotifyLinkKind.TRACK) "track" else "playlist"
-            val alreadyImported = repository.containsSpotifyImport(kind, link.id)
-            // Clipboard inspection is asynchronous. Never publish an older result
-            // after the user has copied a different link in the meantime.
-            if (lastSpotifyClipboardUrl == canonical) {
-                _spotifyOffer.value = link.takeUnless { alreadyImported }
-            }
-        }
-    }
+    fun inspectSpotifyClipboard(text: String?) = spotifyCoordinator.inspectClipboard(text)
 
-    fun clearSpotifyOffer() {
-        _spotifyOffer.value = null
-    }
+    fun clearSpotifyOffer() = spotifyCoordinator.clearOffer()
 
-    fun connectSpotify(cookie: String) {
-        if (!isOnline.value) { _errorMessage.value = "Desactiva el modo sin conexión para conectar con Spotify."; return }
-        if (_spotifyImporting.value) return
-        _spotifyImporting.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                spotifyClient.validate(cookie)
-                spotifySession.save(cookie)
-                // The current clipboard may have been inspected while disconnected.
-                // Let the foreground observer offer that same link now that it is usable.
-                lastSpotifyClipboardUrl = null
-                _spotifyConnected.value = true
-                showProvider("Spotify quedó conectado para importar canciones y playlists.")
-            } catch (failure: Exception) {
-                showError(failure.message ?: "Spotify rechazó la sesión.")
-            } finally {
-                _spotifyImporting.value = false
-            }
-        }
-    }
+    fun connectSpotify(cookie: String) = spotifyCoordinator.connect(cookie)
 
-    fun disconnectSpotify() {
-        spotifySession.clear()
-        _spotifyConnected.value = false
-        _spotifyOffer.value = null
-        _spotifyPlaylistReview.value = null
-        showProvider("Se eliminó la sesión local de Spotify.")
-    }
+    fun disconnectSpotify() = spotifyCoordinator.disconnect()
 
-    fun importSpotifyOffer() {
-        val link = _spotifyOffer.value ?: return
-        importSpotifyLink(link)
-    }
+    fun importSpotifyOffer() = spotifyCoordinator.importOffer()
 
-    private fun importSpotifyLink(link: SpotifyLink) {
-        if (!isOnline.value) { _errorMessage.value = "Desactiva el modo sin conexión para conectar con Spotify."; return }
-        if (_spotifyImporting.value) return
-        val cookie = spotifySession.read()
-        if (cookie == null) {
-            _spotifyConnected.value = false
-            showError("Conecta tu cuenta de Spotify antes de importar.")
-            return
-        }
-        _spotifyOffer.value = null
-        _spotifyImporting.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                when (link.kind) {
-                    SpotifyLinkKind.TRACK -> importSpotifyTrack(spotifyClient.fetchTrack(link.id, cookie))
-                    SpotifyLinkKind.PLAYLIST -> {
-                        _spotifyPlaylistReview.value = spotifyClient.fetchPlaylist(link.id, cookie)
-                    }
-                }
-            } catch (failure: Exception) {
-                showError(failure.message ?: "No se pudo importar desde Spotify.")
-            } finally {
-                _spotifyImporting.value = false
-            }
-        }
-    }
+    fun cancelSpotifyPlaylistImport() = spotifyCoordinator.cancelPlaylistImport()
 
-    fun cancelSpotifyPlaylistImport() {
-        _spotifyPlaylistReview.value = null
-    }
-
-    fun confirmSpotifyPlaylistImport(selectedIds: Set<String>) {
-        val playlist = _spotifyPlaylistReview.value ?: return
-        val selected = playlist.tracks.filter { it.id in selectedIds }
-        if (selected.isEmpty()) {
-            showError("Selecciona al menos una canción para importarla.")
-            return
-        }
-        _spotifyPlaylistReview.value = null
-        _spotifyImporting.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val tracks = selected.map(::spotifyToTrack)
-                val playlistId = "playlist:spotify:${playlist.id}"
-                repository.replaceSpotifyPlaylist(playlistId, playlist.title, playlist.coverUrl, tracks)
-                val model = Playlist(
-                    playlistId,
-                    playlist.title,
-                    "Importada desde Spotify",
-                    tracks.map { it.id },
-                    playlist.coverUrl
-                )
-                _section.value = AppSection.PLAYLISTS
-                openPlaylist(model)
-                showProvider("${tracks.size} canciones importadas desde Spotify.")
-            } catch (failure: Exception) {
-                showError(failure.message ?: "No se pudo guardar la playlist de Spotify.")
-            } finally {
-                _spotifyImporting.value = false
-            }
-        }
-    }
-
-    private suspend fun importSpotifyTrack(track: SpotifyTrack) {
-        val local = spotifyToTrack(track)
-        repository.importSpotifyTrack(local)
-        _section.value = AppSection.SEARCH
-        _search.value = track.title
-        _remoteAlbums.value = emptyList()
-        _remoteTracks.value = listOf(spotifyToCatalogTrack(track))
-        showProvider("Canción importada: ${track.title}")
-    }
-
-    private fun spotifyToTrack(track: SpotifyTrack) = Track(
-        id = "spotify:recording:${track.id}",
-        title = track.title,
-        artistName = track.artist,
-        albumId = "spotify:release:${track.album.lowercase().hashCode()}",
-        albumTitle = track.album,
-        durationMs = track.durationMs,
-        coverUri = track.coverUrl,
-        source = "Spotify",
-        sourceId = track.id,
-        url = track.url
-    )
-
-    private fun spotifyToCatalogTrack(track: SpotifyTrack) = CatalogTrack(
-        id = track.id,
-        title = track.title,
-        artistId = "",
-        artistName = track.artist,
-        albumId = null,
-        albumTitle = track.album,
-        durationMs = track.durationMs,
-        coverUri = track.coverUrl,
-        provider = "spotify",
-        url = track.url,
-        source = "Spotify",
-        sourceId = track.id
-    )
+    fun confirmSpotifyPlaylistImport(selectedIds: Set<String>) =
+        spotifyCoordinator.confirmPlaylistImport(selectedIds)
 
     fun updateSearchInput(value: String) {
         // Text edits only update the field state. Network search is triggered
@@ -1750,10 +1532,7 @@ class MusicVaultViewModel(
         _submittedQuery.value = query
         savedState["search_query"] = query
 
-        SpotifyLinks.findInText(query)?.let { link ->
-            importSpotifyLink(link)
-            return
-        }
+        if (spotifyCoordinator.importIfSpotifyLink(query)) return
 
         selectSection(AppSection.SEARCH)
         searchGeneration += 1L
@@ -2028,9 +1807,10 @@ class MusicVaultViewModel(
     }
     private fun recordUserSkip(nextId: String?) {
         val progress = player.progress.value
-        if (progress.trackId != null && progress.trackId != nextId && progress.isPlaying && progress.durationMs > 0 &&
+        val trackId = progress.trackId
+        if (trackId != null && trackId != nextId && progress.isPlaying && progress.durationMs > 0 &&
             progress.positionMs >= 3000) {
-            viewModelScope.launch(Dispatchers.IO) { database.historyDao().markSkipped(progress.trackId!!, System.currentTimeMillis() - 3_600_000L) }
+            viewModelScope.launch(Dispatchers.IO) { database.historyDao().markSkipped(trackId, System.currentTimeMillis() - 3_600_000L) }
         }
     }
 

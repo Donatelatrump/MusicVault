@@ -49,7 +49,7 @@ object Providers {
     private fun prefs(context: Context) =
         com.musicvault.app.settings.AppPreferences.prefs(context)
 
-    private fun mimeFor(extension: String): String = when (extension) {
+    internal fun mimeFor(extension: String): String = when (extension) {
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
         "aac" -> "audio/aac"
@@ -110,6 +110,7 @@ object Providers {
         audioQuality: DownloadQuality? = null
     ): StreamResolution? = withContext(Dispatchers.IO) {
         val context = appContext ?: return@withContext null
+        com.musicvault.app.settings.AppPreferences.awaitReady(context)
         if (prefs(context).getBoolean("offline_mode", false)) {
             mutableFailure.value = ProviderFailure(ProviderErrorKind.OFFLINE,
                 "Modo sin conexión activo. Desactívalo en Ajustes para buscar audio en línea.", ProviderAction.RECONNECT, false)
@@ -121,13 +122,18 @@ object Providers {
 
         lock.withLock {
             val now = SystemClock.elapsedRealtime()
+            pruneStreamCaches(now)
             if (!forceRefresh) {
                 resolvedStreams[key]?.takeIf { it.expiresAtMs > now }?.let { cached ->
                     android.util.Log.d("MusicVaultStreamPerf", "stream-cache-hit key=$key")
                     return@withLock cached.value
                 }
             } else {
+                // A forced refresh after a playback error must also drop the
+                // remembered YouTube match: keeping it would retry the same
+                // broken/unavailable video instead of searching for another one.
                 resolvedStreams.remove(key)
+                youtubeMatches.remove(key)
             }
 
             if (selectedQuality == DownloadQuality.BETA) {
@@ -144,6 +150,7 @@ object Providers {
                 }
             }
             val totalStarted = SystemClock.elapsedRealtime()
+            var newPipeFailure: Throwable? = null
             try {
                 // Primary path: NewPipeExtractor. It avoids the Python + QuickJS
                 // startup measured at ~16-20 s on the test phone.
@@ -158,11 +165,13 @@ object Providers {
 
                 if (direct == null) {
                     val matchStarted = SystemClock.elapsedRealtime()
-                    direct = try {
+                    val matched = try {
                         NewPipeStreamResolver.findYoutubeMatch(name, author)
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error
                         currentCoroutineContext().ensureActive()
+                        newPipeFailure = error
+                        recordFailure(context, "newpipe_match", error)
                         android.util.Log.d(
                             "MusicVaultStreamPerf",
                             "newpipe-match failed ${SystemClock.elapsedRealtime() - matchStarted}ms key=$key: ${error.message}"
@@ -170,21 +179,25 @@ object Providers {
                         extractionFailure = error
                         null
                     }
-                    if (direct != null) {
+                    if (matched != null) {
+                        direct = matched
                         youtubeMatches[key] = CachedYoutubeMatch(
-                            direct!!,
+                            matched,
                             SystemClock.elapsedRealtime() + YOUTUBE_MATCH_TTL_MS
                         )
                     }
                 }
 
-                if (direct != null) {
+                val matchUrl = direct
+                if (matchUrl != null) {
                     val newPipeStarted = SystemClock.elapsedRealtime()
                     val newPipe = try {
-                        NewPipeStreamResolver.resolveAudio(direct!!, cacheKey, selectedQuality)
+                        NewPipeStreamResolver.resolveAudio(matchUrl, cacheKey, selectedQuality)
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error
                         currentCoroutineContext().ensureActive()
+                        newPipeFailure = error
+                        recordFailure(context, "newpipe_stream", error)
                         android.util.Log.d(
                             "MusicVaultStreamPerf",
                             "newpipe-stream failed ${SystemClock.elapsedRealtime() - newPipeStarted}ms key=$key: ${error.message}"
@@ -206,7 +219,12 @@ object Providers {
                     }
                 }
 
-                mutableFailure.value = ProviderErrors.classify(extractionFailure ?: IllegalStateException("YouTube extractor returned no audio"))
+                val failure = extractionFailure
+                    ?.let { ProviderErrors.classify(it) }
+                    ?: newPipeFailure?.let { ProviderErrors.classify(it) }
+                    ?: ProviderErrors.classify(IllegalStateException("YouTube extractor returned no audio"))
+                mutableFailure.value = failure
+                com.musicvault.app.diagnostics.LocalDiagnostics.record(context, "stream", "resolver_failed ${failure.kind.name}")
                 android.util.Log.w("MusicVaultStreamPerf", "newpipe returned no audio key=$key")
                 null
             } catch (error: CancellationException) {
@@ -214,8 +232,9 @@ object Providers {
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 currentCoroutineContext().ensureActive()
-                mutableFailure.value = ProviderErrors.classify(error)
-                com.musicvault.app.diagnostics.LocalDiagnostics.record(context, "stream", mutableFailure.value!!.kind.name)
+                val failure = ProviderErrors.classify(error)
+                mutableFailure.value = failure
+                com.musicvault.app.diagnostics.LocalDiagnostics.record(context, "stream", "resolve_failed ${failure.kind.name} ${error.javaClass.simpleName}")
                 android.util.Log.w("MusicVaultStreamPerf", "resolveStream failed key=$key", error)
                 null
             }
@@ -231,6 +250,7 @@ object Providers {
     ): Boolean = withContext(Dispatchers.IO) {
         if (youtubeUrl(sourceUrl) != null) return@withContext true
         val context = appContext ?: return@withContext false
+        com.musicvault.app.settings.AppPreferences.awaitReady(context)
         if (prefs(context).getBoolean("offline_mode", false)) return@withContext false
         val selectedQuality = com.musicvault.app.download.DownloadPreferences.streamQuality(context)
         val key = streamResolutionKey(cacheKey, sourceUrl, name, author) + ":" + selectedQuality.name
@@ -252,6 +272,7 @@ object Providers {
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 currentCoroutineContext().ensureActive()
+                recordFailure(context, "newpipe_match", error)
                 android.util.Log.d("MusicVaultStreamPerf", "prewarm-newpipe-match failed key=$key: ${error.message}")
                 false
             }
@@ -261,14 +282,36 @@ object Providers {
     fun invalidateStream(cacheKey: String) {
         val prefix = "id:${cacheKey.trim()}"
         resolvedStreams.remove(prefix)
+        youtubeMatches.remove(prefix)
     }
 
-    private fun streamResolutionKey(cacheKey: String?, sourceUrl: String?, name: String, author: String): String =
+    /** Stores only the failing stage and error type; LocalDiagnostics redacts URLs/secrets. */
+    private fun recordFailure(context: Context, stage: String, error: Throwable) {
+        val detail = error.javaClass.simpleName + ": " + error.message.orEmpty().take(160)
+        com.musicvault.app.diagnostics.LocalDiagnostics.record(context, "stream", "$stage $detail")
+    }
+
+    private fun pruneStreamCaches(now: Long) {
+        if (resolvedStreams.size > 96) {
+            val iterator = resolvedStreams.entries.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().value.expiresAtMs <= now) iterator.remove()
+            }
+        }
+        if (youtubeMatches.size > 256) {
+            val iterator = youtubeMatches.entries.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().value.expiresAtMs <= now) iterator.remove()
+            }
+        }
+    }
+
+    internal fun streamResolutionKey(cacheKey: String?, sourceUrl: String?, name: String, author: String): String =
         cacheKey?.trim()?.takeIf { it.isNotBlank() }?.let { "id:$it" }
             ?: youtubeUrl(sourceUrl)?.let { "url:$it" }
             ?: "search:${name.trim().lowercase(Locale.ROOT)}|${author.trim().lowercase(Locale.ROOT)}"
 
-    private fun youtubeUrl(value: String?): String? = value?.trim()?.takeIf {
+    internal fun youtubeUrl(value: String?): String? = value?.trim()?.takeIf {
         it.startsWith("https://www.youtube.com/", true) ||
             it.startsWith("https://youtube.com/", true) ||
             it.startsWith("https://youtu.be/", true)
@@ -289,6 +332,7 @@ object Providers {
         withContext(Dispatchers.IO) {
             val context = appContext
                 ?: return@withContext ProviderResult.Error("El proveedor no ha sido inicializado")
+            com.musicvault.app.settings.AppPreferences.awaitReady(context)
 
             try {
                 currentCoroutineContext().ensureActive()
@@ -304,16 +348,24 @@ object Providers {
                         return@withContext it
                     }
                     if (StreamingCache.cachedBytes(context, cachedId) > 0L) {
-                        val stream = resolveStream(
-                            name = name,
-                            author = author,
-                            sourceUrl = sourceUrl,
-                            cacheKey = cachedId
-                        )
-                        if (cancelledRequests.remove(taskId)) {
-                            throw CancellationException("Descarga cancelada")
-                        }
-                        if (stream != null) {
+                        // A cached signed URL may have expired since it was
+                        // resolved. Retry once with a fresh resolution before
+                        // paying for the slower yt-dlp downloader below.
+                        for (attempt in 0..1) {
+                            if (attempt > 0) {
+                                resolvedStreams.remove(streamResolutionKey(cachedId, sourceUrl, name, author))
+                                com.musicvault.app.diagnostics.LocalDiagnostics.record(context, "stream", "cache_url_refresh")
+                            }
+                            val stream = resolveStream(
+                                name = name,
+                                author = author,
+                                sourceUrl = sourceUrl,
+                                cacheKey = cachedId
+                            )
+                            if (cancelledRequests.remove(taskId)) {
+                                throw CancellationException("Descarga cancelada")
+                            }
+                            if (stream == null) break
                             StreamingCache.rememberFormat(
                                 context,
                                 cachedId,
@@ -334,23 +386,24 @@ object Providers {
                                 }
                             )
                             activeCacheWriters[taskId] = writer
-                            try {
+                            val cacheCompleted = try {
                                 writer.cache()
+                                true
                             } catch (error: Exception) {
                                 if (error is CancellationException) throw error
                                 currentCoroutineContext().ensureActive()
-                                // A CDN URL can occasionally expire while filling
-                                // the cache. Unless the user cancelled, fall back
-                                // to a fresh resolution and HTTP download below.
+                                false
                             } finally {
                                 activeCacheWriters.remove(taskId, writer)
                             }
                             if (cancelledRequests.remove(taskId)) {
                                 throw CancellationException("Descarga cancelada")
                             }
+                            if (!cacheCompleted && attempt == 0) continue
                             promoteCompleteStreamCache(context, cachedId, AudioTags(name, author, albumTitle, coverUri), requestId, onProgress)?.let {
                                 return@withContext it
                             }
+                            break
                         }
                     }
                 }

@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
 /** Periodic selection only; durable DownloadQueue handles concurrency and deduplication. */
 class AutoDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        com.musicvault.app.settings.AppPreferences.awaitReady(applicationContext)
         if (com.musicvault.app.settings.AppPreferences.prefs(applicationContext).getBoolean("offline_mode", false)) return Result.success()
         val prefs = AutoDownloads.prefs(applicationContext)
         val selection = prefs.getStringSet("playlists", emptySet()) ?: emptySet()

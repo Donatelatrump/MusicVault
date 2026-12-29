@@ -29,4 +29,18 @@ class PlaybackQueueStateTest {
         assertEquals(2, restored.repeatMode)
         assertNull(PlaybackQueueState.decode("broken"))
     }
+    @Test fun damagedTrackEntryDropsWholeQueueInsteadOfCrashing() {
+        val json = JSONObject(PlaybackQueueState(listOf(local), 0, 0, false, listOf(0)).encode())
+        json.getJSONArray("tracks").put(JSONObject().put("title", "missing id"))
+        assertNull(PlaybackQueueState.decode(json.toString()))
+        assertNull(PlaybackQueueState.decode(JSONObject().put("tracks", org.json.JSONArray()).toString()))
+    }
+    @Test fun corruptIndexRepeatAndShuffleOrderAreClampedOnRestore() {
+        val json = JSONObject(PlaybackQueueState(listOf(local, remote), 0, 0, true, listOf(1, 0), 0).encode())
+            .put("index", -5).put("repeat", -3).put("order", org.json.JSONArray(listOf(2, 0)))
+        val restored = PlaybackQueueState.decode(json.toString())!!
+        assertEquals(0, restored.index)
+        assertEquals(0, restored.repeatMode)
+        assertEquals(listOf(0, 1), restored.shuffleOrder)
+    }
 }

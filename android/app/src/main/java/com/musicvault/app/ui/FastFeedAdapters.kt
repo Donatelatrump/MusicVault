@@ -703,7 +703,8 @@ internal class NativeTrackHolder(
         val state = buildList {
             if (active) add(itemView.context.getString(R.string.ui_reproduciendo_2d20e2)) else if (current.id == selectedId) add(itemView.context.getString(R.string.ui_pausada_144ffd))
             if (ready) add(itemView.context.getString(R.string.ui_descargada_c000cf))
-            if (currentProgress != null && !ready) add("Descargando ${currentProgress!!.coerceIn(0, 100)} por ciento")
+            val progress = currentProgress
+            if (progress != null && !ready) add("Descargando ${progress.coerceIn(0, 100)} por ciento")
             if (!playableNow) add(itemView.context.getString(R.string.ui_no_disponible_sin_conexion_04cfee))
             if (vm.isFavorite(current.id)) add(itemView.context.getString(R.string.ui_me_gusta_f3b81e))
         }.joinToString(", ")

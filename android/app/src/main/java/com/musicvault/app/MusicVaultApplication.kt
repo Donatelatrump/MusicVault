@@ -25,6 +25,9 @@ class MusicVaultApplication : Application(), ImageLoaderFactory, Configuration.P
     override fun onCreate() {
         super.onCreate()
         com.musicvault.app.jams.InstallationIdentity.get(this)
+        // Start reading persisted settings off the main thread before any
+        // activity/service asks for them.
+        com.musicvault.app.settings.AppPreferences.preload(this)
         com.musicvault.app.diagnostics.PerformanceDiagnostics.initialize(this)
         com.musicvault.app.diagnostics.LocalCrashRecorder.install(this)
         Providers.init(this)

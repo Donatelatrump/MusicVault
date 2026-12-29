@@ -20,7 +20,10 @@ object BackupCodec {
         "stream_quality", "download_quality", "download_wifi_only", "stream_cache_mb")
 
     fun settings(values: Map<String, *>): Map<String, Any> = values.filterKeys { it in settingKeys }
-        .mapNotNull { (key, value) -> if (validSetting(key, value)) key to value!! else null }.toMap()
+        .mapNotNull { (key, value) ->
+            val setting = value ?: return@mapNotNull null
+            if (validSetting(key, setting)) key to setting else null
+        }.toMap()
 
     private fun validSetting(key: String, value: Any?): Boolean = when (key) {
         "player_style" -> value == "vinyl" || value == "circular"

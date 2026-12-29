@@ -22,7 +22,7 @@ def main():
     parser.add_argument('--apk', action='append', required=True, help='ABI=path; use universal for the universal APK')
     parser.add_argument('--notes', default='')
     parser.add_argument('--output', type=Path, default=Path('musicvault-android-update.json'))
-    parser.add_argument('--aapt', default=shutil.which('aapt'))
+    parser.add_argument('--aapt', default=shutil.which('aapt') or shutil.which('aapt.exe'))
     args = parser.parse_args()
     aapt = args.aapt
     if not aapt:
@@ -33,7 +33,10 @@ def main():
                 if line.startswith('sdk.dir='):
                     sdk_roots.append(Path(line.split('=', 1)[1]))
         sdk_roots.extend([Path.home() / 'Android/Sdk', Path('/usr/lib/android-sdk')])
-        candidates = [tool for sdk in sdk_roots for tool in sorted(sdk.glob('build-tools/*/aapt'))]
+        local_app_data = os.environ.get('LOCALAPPDATA')
+        if local_app_data:
+            sdk_roots.append(Path(local_app_data) / 'Android/Sdk')
+        candidates = [tool for sdk in sdk_roots for tool in sorted(list(sdk.glob('build-tools/*/aapt')) + list(sdk.glob('build-tools/*/aapt.exe')))]
         if not candidates:
             parser.error('Pass --aapt pointing to Android SDK build-tools/aapt')
         aapt = str(candidates[-1])

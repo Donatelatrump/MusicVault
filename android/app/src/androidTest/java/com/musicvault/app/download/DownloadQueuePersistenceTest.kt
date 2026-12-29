@@ -35,4 +35,26 @@ class DownloadQueuePersistenceTest {
             assertTrue(dao.pending().isEmpty())
         } finally { db.close() }
     }
+
+    @Test fun completedGenerationIsTerminalAndRetryGetsFreshGeneration() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, MusicDatabase::class.java).build()
+        try {
+            val dao = db.downloadQueueDao()
+            val track = TrackEntity("song", "Canción", "Artista", "album", "Álbum", 180000, null, false)
+            val first = DownloadQueueEntity("song", "first", track, null, "BEST", false)
+            dao.save(first)
+            assertEquals(1, dao.update("song", "first", "complete", 100, null, 1))
+            assertEquals(0, dao.update("song", "first", "failed", 0, "late", 2))
+            val completed = dao.get("song")!!
+            assertEquals("complete", completed.state)
+            assertFalse(DownloadQueue.isActive(completed.state))
+
+            val retry = first.copy(generation = "second", state = "queued", progress = 0)
+            dao.save(retry)
+            assertEquals(1, dao.update("song", "second", "running", 5, null, 3))
+            assertEquals(0, dao.update("song", "first", "complete", 100, null, 4))
+            assertEquals("running", dao.get("song")?.state)
+        } finally { db.close() }
+    }
 }

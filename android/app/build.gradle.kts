@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -7,6 +9,32 @@ plugins {
 
 if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 
+// Release signing comes from (in order): environment variables, Gradle
+// properties, or the git-ignored android/keystore.properties file.
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.isFile) {
+    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+}
+val signingValue: (String, String, String) -> String? = { envName, propName, fileKey ->
+    providers.environmentVariable(envName).orNull
+        ?: providers.gradleProperty(propName).orNull
+        ?: keystoreProperties.getProperty(fileKey)?.takeIf { it.isNotBlank() }
+}
+val releaseStoreFile = signingValue("MUSICVAULT_KEYSTORE_FILE", "musicvault.keystoreFile", "storeFile")
+val releaseStorePassword = signingValue("MUSICVAULT_KEYSTORE_PASSWORD", "musicvault.keystorePassword", "storePassword")
+val releaseKeyAlias = signingValue("MUSICVAULT_KEY_ALIAS", "musicvault.keyAlias", "keyAlias")
+val releaseKeyPassword = signingValue("MUSICVAULT_KEY_PASSWORD", "musicvault.keyPassword", "keyPassword")
+val releaseSigningValues = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+val hasReleaseSigning = releaseSigningValues.all { !it.isNullOrBlank() }
+if (releaseSigningValues.any { !it.isNullOrBlank() } && !hasReleaseSigning) {
+    throw GradleException(
+        "Firma release incompleta: define storeFile, storePassword, keyAlias y keyPassword " +
+            "en android/keystore.properties o en las variables MUSICVAULT_KEYSTORE_FILE, " +
+            "MUSICVAULT_KEYSTORE_PASSWORD, MUSICVAULT_KEY_ALIAS y MUSICVAULT_KEY_PASSWORD."
+    )
+}
+
 android {
     namespace = "com.musicvault.app"
     compileSdk = 36
@@ -15,8 +43,8 @@ android {
         applicationId = "com.musicvault.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 48
-        versionName = "0.6.25"
+        versionCode = 50
+        versionName = "0.6.27"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-proguard-rules.pro")
 
@@ -38,10 +66,23 @@ android {
         }
     }
     
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     // ✅ Configuraciones de build optimizadas
     buildTypes {
         release {
-            if (providers.gradleProperty("musicvault.localReleaseSigning").orNull == "true") {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (providers.gradleProperty("musicvault.localReleaseSigning").orNull == "true") {
                 signingConfig = signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true              // ✅ Minificación de código
@@ -118,7 +159,7 @@ dependencies {
     // into a project still compiled with Kotlin 2.0.21.
     implementation(enforcedPlatform("org.jetbrains.kotlin:kotlin-bom:2.0.21"))
 
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.03.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)
     implementation("androidx.recyclerview:recyclerview:1.4.0")

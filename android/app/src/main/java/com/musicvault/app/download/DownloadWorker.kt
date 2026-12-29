@@ -18,12 +18,14 @@ import com.musicvault.app.R
 import com.musicvault.app.data.*
 import com.musicvault.app.providers.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 
 class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val trackId = inputData.getString("trackId") ?: return@withContext Result.failure()
         val generation = inputData.getString("generation") ?: return@withContext Result.failure()
         val context = applicationContext
+        com.musicvault.app.settings.AppPreferences.awaitReady(context)
         val db = MusicDatabase.get(context)
         val dao = db.downloadQueueDao()
         val row = dao.get(trackId) ?: return@withContext Result.success()
@@ -51,22 +53,38 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             var lastProgress = -1
             var lastTime = 0L
             val result = coroutineScope {
+                val progressUpdates = Channel<Int>(Channel.CONFLATED)
+                val progressLock = Any()
+                launch {
+                    for (value in progressUpdates) {
+                        val changed = dao.update(trackId, generation, "running", value, null, row.attempts + 1)
+                        if (changed > 0) {
+                            DownloadEvents.progress(context, trackId, value)
+                            setForegroundAsync(foreground(row.track.title, value))
+                        }
+                    }
+                }
                 val transfer = async {
-                    Providers.download(row.track.title, row.track.artistName,
-                        requestId = generation, sourceUrl = row.sourceUrl, cacheKey = trackId,
-                        quality = DownloadQuality.parse(row.quality), albumTitle = row.track.albumTitle,
-                        coverUri = row.track.coverUri, onProgress = { value ->
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            if (value != lastProgress && (value == 100 || now - lastTime >= 750)) {
-                                lastTime = now
-                                lastProgress = value
-                                val changed = runBlocking { dao.update(trackId, generation, "running", value, null, row.attempts + 1) }
-                                if (changed > 0) {
-                                    DownloadEvents.progress(context, trackId, value)
-                                    setForegroundAsync(foreground(row.track.title, value))
+                    try {
+                        Providers.download(row.track.title, row.track.artistName,
+                            requestId = generation, sourceUrl = row.sourceUrl, cacheKey = trackId,
+                            quality = DownloadQuality.parse(row.quality), albumTitle = row.track.albumTitle,
+                            coverUri = row.track.coverUri, onProgress = { value ->
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                val emit = synchronized(progressLock) {
+                                    if (value != lastProgress && (value == 100 || now - lastTime >= 750)) {
+                                        lastTime = now
+                                        lastProgress = value
+                                        true
+                                    } else false
                                 }
-                            }
-                        })
+                                // The callback runs on the native cache/yt-dlp thread; hand
+                                // progress to a coroutine instead of blocking it on Room IO.
+                                if (emit) progressUpdates.trySend(value)
+                            })
+                    } finally {
+                        progressUpdates.close()
+                    }
                 }
                 val networkWatch = launch {
                     while (isActive && !transfer.isCompleted) {

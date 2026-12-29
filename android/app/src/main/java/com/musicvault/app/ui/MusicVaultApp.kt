@@ -14,6 +14,9 @@ import android.os.Build
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -881,6 +884,7 @@ internal fun SpotifyLoginDialog(
             rootBrowser = null
             cookieManager.removeAllCookies(null)
             cookieManager.flush()
+            WebStorage.getInstance().deleteAllData()
         }
     }
 
@@ -914,6 +918,9 @@ internal fun SpotifyLoginDialog(
                         FrameLayout(context).apply {
                             val container = this
                             val client = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                                    !isAllowedSpotifyUrl(request.url?.toString())
+
                                 override fun onPageFinished(view: WebView, url: String) {
                                     super.onPageFinished(view, url)
                                     browser = view
@@ -969,7 +976,10 @@ internal fun SpotifyLoginDialog(
                                     settings.domStorageEnabled = true
                                     settings.allowFileAccess = false
                                     settings.allowContentAccess = false
+                                    settings.safeBrowsingEnabled = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                     cookieManager.setAcceptCookie(true)
+                                    // This WebView instance is the only one with third-party cookies enabled.
                                     cookieManager.setAcceptThirdPartyCookies(this, true)
                                     webViewClient = client
                                     webChromeClient = chrome
@@ -1001,6 +1011,15 @@ internal const val SPOTIFY_WEB_URL = "https://open.spotify.com/"
 internal const val SPOTIFY_ACCOUNTS_URL = "https://accounts.spotify.com/"
 internal const val SPOTIFY_LOGIN_URL =
     "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
+
+internal fun isAllowedSpotifyUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    return runCatching {
+        val uri = java.net.URI(url)
+        uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host?.lowercase()?.let { it == "spotify.com" || it.endsWith(".spotify.com") } == true
+    }.getOrDefault(false)
+}
 
 @Composable
 internal fun VaultModalDialog(

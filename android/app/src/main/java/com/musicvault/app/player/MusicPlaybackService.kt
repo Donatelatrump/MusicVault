@@ -187,7 +187,7 @@ class MusicPlaybackService : MediaLibraryService() {
                 override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: List<MediaItem>): ListenableFuture<List<MediaItem>> {
                     return Futures.immediateFuture(mediaItems.flatMap { item ->
                         if (controller.packageName == packageName && item.localConfiguration != null) listOf(item)
-                        else if (!item.requestMetadata.searchQuery.isNullOrBlank()) searchLocal(item.requestMetadata.searchQuery!!).mapNotNull { PlaybackItems.build(this@MusicPlaybackService, it) }
+                        else if (!item.requestMetadata.searchQuery.isNullOrBlank()) searchLocal(item.requestMetadata.searchQuery.orEmpty()).mapNotNull { PlaybackItems.build(this@MusicPlaybackService, it) }
                         else listOfNotNull(localCatalog.firstOrNull { it.id == item.mediaId }?.let { PlaybackItems.build(this@MusicPlaybackService, it) })
                     })
                 }

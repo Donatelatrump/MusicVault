@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** One settings owner. Legacy call sites keep their API while storage is DataStore. */
 object AppPreferences {
@@ -19,6 +21,17 @@ object AppPreferences {
     fun prefs(context: Context): SharedPreferences = instance ?: synchronized(this) {
         instance ?: Store(context.applicationContext).also { instance = it }
     }
+
+    /** Starts the DataStore read on a background thread before the UI thread asks for values. */
+    fun preload(context: Context) {
+        prefs(context)
+    }
+
+    /** Suspends until the persisted snapshot is in memory; use instead of blocking a worker thread. */
+    suspend fun awaitReady(context: Context) {
+        (prefs(context) as Store).awaitReady()
+    }
+
     fun changes(context: Context): StateFlow<Map<String, Any>> = (prefs(context) as Store).changes
 
     private class Store(private val context: Context) : SharedPreferences {
@@ -37,20 +50,51 @@ object AppPreferences {
         private var storedRevision = 0L
         private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()
         private val main = Handler(Looper.getMainLooper())
-        private val state = MutableStateFlow(runBlocking(Dispatchers.IO) {
-            data.data.first().asMap().mapKeys { it.key.name }
-        })
+        private val state = MutableStateFlow<Map<String, Any>>(emptyMap())
+        private val initialLoad = CompletableDeferred<Unit>()
+        private val initialLoadLatch = CountDownLatch(1)
+        @Volatile private var loaded = false
         val changes: StateFlow<Map<String, Any>> = state.asStateFlow()
-        override fun getAll(): MutableMap<String, *> = state.value.toMutableMap()
-        override fun getString(key: String?, defValue: String?): String? = state.value[key] as? String ?: defValue
+
+        init {
+            // The legacy facade was synchronous only because runBlocking forced the
+            // caller (often the main thread) to wait for DataStore + migrations here.
+            // Start the read off-thread and let callers overlap startup with it.
+            scope.launch {
+                try {
+                    val initial = data.data.first().asMap().mapKeys { it.key.name }
+                    synchronized(lock) { if (revision == 0L) state.value = initial }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    android.util.Log.e("MusicVaultSettings", "Settings load failed", error)
+                } finally {
+                    loaded = true
+                    initialLoad.complete(Unit)
+                    initialLoadLatch.countDown()
+                }
+            }
+        }
+
+        suspend fun awaitReady() {
+            if (!loaded) initialLoad.await()
+        }
+
+        private fun snapshot(): Map<String, Any> {
+            if (!loaded) runCatching { initialLoadLatch.await(10, TimeUnit.SECONDS) }
+            return state.value
+        }
+
+        override fun getAll(): MutableMap<String, *> = snapshot().toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? = snapshot()[key] as? String ?: defValue
         @Suppress("UNCHECKED_CAST")
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
-            (state.value[key] as? Set<String>)?.toMutableSet() ?: defValues?.toMutableSet()
-        override fun getInt(key: String?, defValue: Int) = state.value[key] as? Int ?: defValue
-        override fun getLong(key: String?, defValue: Long) = state.value[key] as? Long ?: defValue
-        override fun getFloat(key: String?, defValue: Float) = state.value[key] as? Float ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean) = state.value[key] as? Boolean ?: defValue
-        override fun contains(key: String?) = state.value.containsKey(key)
+            (snapshot()[key] as? Set<String>)?.toMutableSet() ?: defValues?.toMutableSet()
+        override fun getInt(key: String?, defValue: Int) = snapshot()[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long) = snapshot()[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float) = snapshot()[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean) = snapshot()[key] as? Boolean ?: defValue
+        override fun contains(key: String?) = snapshot().containsKey(key)
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) { if (listener != null) listeners.add(listener) }
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) { listeners.remove(listener) }
         override fun edit(): SharedPreferences.Editor = Editor()
@@ -92,23 +136,30 @@ object AppPreferences {
             override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
             override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
             override fun clear() = apply { clearing = true }
-            private fun publish(): Pair<Long, Map<String, Any>> = synchronized(lock) {
-                val before = state.value
-                val next = if (clearing) linkedMapOf() else before.toMutableMap()
-                pending.forEach { (key, value) -> if (value == null) next.remove(key) else next[key] = value }
-                revision++
-                state.value = next.toMap()
-                val changed = (before.keys + next.keys).filter { before[it] != next[it] }
-                main.post { changed.forEach { key -> listeners.forEach { it.onSharedPreferenceChanged(this@Store, key) } } }
-                revision to state.value
+            private fun publish(): Pair<Long, Map<String, Any>> {
+                // Wait for the initial snapshot so an early write (worker started
+                // before preload finished) merges instead of replacing persisted data.
+                snapshot()
+                return synchronized(lock) {
+                    val before = state.value
+                    val next = if (clearing) linkedMapOf() else before.toMutableMap()
+                    pending.forEach { (key, value) -> if (value == null) next.remove(key) else next[key] = value }
+                    revision++
+                    state.value = next.toMap()
+                    val changed = (before.keys + next.keys).filter { before[it] != next[it] }
+                    main.post { changed.forEach { key -> listeners.forEach { it.onSharedPreferenceChanged(this@Store, key) } } }
+                    revision to state.value
+                }
             }
             override fun apply() {
                 val (version, values) = publish()
                 scope.launch { try { persist(version, values) } catch (e: Exception) { android.util.Log.e("MusicVaultSettings", "Settings write failed", e) } }
             }
             override fun commit(): Boolean {
-                val (version, values) = publish()
-                return runBlocking(Dispatchers.IO) { runCatching { persist(version, values) }.isSuccess }
+                // DataStore writes are asynchronous; the in-memory snapshot is
+                // authoritative, so commit keeps apply() semantics for this facade.
+                apply()
+                return true
             }
         }
     }

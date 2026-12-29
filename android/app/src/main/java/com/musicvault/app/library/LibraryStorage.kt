@@ -24,7 +24,7 @@ object LibraryStorage {
     suspend fun snapshot(context: Context): Snapshot = withContext(Dispatchers.IO) {
         val db = MusicDatabase.get(context); val all = db.trackDao().exportAll().filter { it.isDownloaded && it.audioUri != null }
         val identityById = all.associate { t -> t.id to identity(db, t) }
-        val sizes = all.associate { t -> identityById.getValue(t.id) to size(context, t.audioUri!!) }
+        val sizes = all.mapNotNull { t -> t.audioUri?.let { uri -> identityById.getValue(t.id) to size(context, uri) } }.toMap()
         val playlists = db.playlistDao().exportAll(); val links = db.playlistDao().exportLinks()
         val uriById = identityById
         val membership = links.mapNotNull { uriById[it.trackId]?.let { u -> u to it.playlistId } }.groupBy({ it.first }, { it.second })
@@ -50,7 +50,10 @@ object LibraryStorage {
             if (hash != null) result.getOrPut(hash) { mutableListOf() }.add(t)
             progress(index + 1, all.size)
         }
-        result.filterValues { it.size > 1 }.map { Duplicate(it.key, it.value, size(context, it.value.first().audioUri!!).coerceAtLeast(0)) }
+        result.filterValues { it.size > 1 }.mapNotNull { (key, value) ->
+            val uri = value.first().audioUri ?: return@mapNotNull null
+            Duplicate(key, value, size(context, uri).coerceAtLeast(0))
+        }
     }
     /** Stages app files in trash and persists undo before detaching their metadata. */
     suspend fun remove(context: Context, ids: Set<String>): Removal = withContext(Dispatchers.IO) {
@@ -58,7 +61,7 @@ object LibraryStorage {
         val retainedPaths = all.filter { it.id !in ids }.mapTo(hashSetOf()) { identity(db, it) }
         val batch = File(trash(context), System.currentTimeMillis().toString()).apply { mkdirs() }
         val manifest = JSONArray(); var skipped = 0
-        val byUri = selected.filter { it.audioUri != null }.groupBy { it.audioUri!! }
+        val byUri = selected.mapNotNull { t -> t.audioUri?.let { it to t } }.groupBy({ it.first }, { it.second })
         byUri.forEach { (uri, tracks) ->
             if (all.any { it.audioUri == uri && it.id !in ids }) { skipped += tracks.size; return@forEach }
             val records = tracks.mapNotNull { db.downloadRecordDao().get(it.id) }

@@ -9,7 +9,7 @@ Las etiquetas de GitHub mezclan Windows y Android y no representan el versionNam
 ## Publicar una actualización
 
 1. Aumentar `versionCode` y `versionName` en `app/build.gradle.kts`.
-2. Compilar los APKs release con la misma clave de firma que la versión distribuida. Conservar esa clave entre versiones.
+2. Compilar los APKs release con la misma clave de firma que la versión distribuida. Conservar esa clave entre versiones. La firma se toma de `android/keystore.properties` (ignorado por git) con `storeFile`, `storePassword`, `keyAlias` y `keyPassword`, o de las variables equivalentes `MUSICVAULT_KEYSTORE_FILE`, `MUSICVAULT_KEYSTORE_PASSWORD`, `MUSICVAULT_KEY_ALIAS` y `MUSICVAULT_KEY_PASSWORD`. Sin esa configuración, `assembleRelease` genera un APK sin firma de producción.
 3. Adjuntar `app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk` y opcionalmente `app-universal-release.apk` a una release estable antes de publicarla.
 4. El workflow `.github/workflows/android-update-metadata.yml` genera y adjunta el JSON al publicarla. Si se adjuntaron los APKs después, ejecutar manualmente el workflow con la etiqueta de esa release.
 

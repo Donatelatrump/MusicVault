@@ -35,7 +35,7 @@ class CastPlayback(context: Context) {
     fun load(track: Track, positionMs: Long, onLoaded: () -> Unit) {
         val reference = track.audioUri
         val uri = reference?.let(Uri::parse)
-        if (uri?.scheme !in listOf("https", "http") || track.isDownloaded) {
+        if (reference == null || uri == null || uri.scheme !in listOf("https", "http") || track.isDownloaded) {
             status.value = "Este archivo local no tiene una URL accesible para Chromecast."
             return
         }
@@ -45,8 +45,8 @@ class CastPlayback(context: Context) {
             putString(MediaMetadata.KEY_ALBUM_TITLE, track.albumTitle)
             track.coverUri?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { addImage(WebImage(Uri.parse(it))) }
         }
-        val mime = uri!!.getQueryParameter("mime")?.takeIf { it.startsWith("audio/") } ?: when (uri.path?.substringAfterLast('.')) { "mp3" -> "audio/mpeg"; "m4a", "mp4" -> "audio/mp4"; "ogg", "opus" -> "audio/ogg"; else -> "audio/webm" }
-        val info = MediaInfo.Builder(reference!!).setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+        val mime = uri.getQueryParameter("mime")?.takeIf { it.startsWith("audio/") } ?: when (uri.path?.substringAfterLast('.')) { "mp3" -> "audio/mpeg"; "m4a", "mp4" -> "audio/mp4"; "ogg", "opus" -> "audio/ogg"; else -> "audio/webm" }
+        val info = MediaInfo.Builder(reference).setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(mime).setMetadata(metadata).apply { if (track.durationMs > 0) setStreamDuration(track.durationMs) }.build()
         client.load(MediaLoadRequestData.Builder().setMediaInfo(info).setCurrentTime(positionMs).setAutoplay(true).build())
             .setResultCallback { result -> if (result.status.isSuccess) { status.value = "Reproduciendo en Chromecast"; onLoaded() }
