@@ -43,8 +43,8 @@ android {
         applicationId = "com.musicvault.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 52
-        versionName = "0.6.29"
+        versionCode = 53
+        versionName = "0.6.30"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-proguard-rules.pro")
 

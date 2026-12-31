@@ -365,83 +365,56 @@ internal fun SearchScreen(
             .fillMaxSize()
             .padding(horizontal = 20.dp, vertical = if (hybrid) 10.dp else 20.dp)
     ) {
-        OutlinedTextField(
-            value = searchText,
-            placeholder = { Text("Canciones, artistas o playlists", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            onValueChange = { searchText = it },
-            modifier = Modifier.fillMaxWidth(),
-            leadingIcon = {
-                IconButton(onClick = ::submitCurrentSearch, enabled = searchText.isNotBlank()) {
-                    Icon(Icons.Default.Search, stringResource(R.string.ui_buscar_a62405), tint = VaultColors.Accent)
-                }
-            },
-            trailingIcon = if (searchText.isNotEmpty()) {
-                {
-                    IconButton(onClick = { searchText = ""; submittedQuery = "" }) {
-                        Icon(
-                            Icons.Default.Close,
-                            stringResource(R.string.ui_limpiar_busqueda_493ecd),
-                            tint = VaultColors.TextSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            } else null,
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { submitCurrentSearch() }),
-            shape = RoundedCornerShape(if (hybrid) 16.dp else 10.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = VaultColors.Accent,
-                unfocusedBorderColor = VaultColors.Surface3,
-                focusedContainerColor = VaultColors.Surface1,
-                unfocusedContainerColor = VaultColors.Surface1,
-                focusedTextColor = VaultColors.TextPrimary,
-                unfocusedTextColor = VaultColors.TextPrimary,
-                cursorColor = VaultColors.Accent
+        if (!artistVisible) {
+            SearchField(
+                value = searchText,
+                onValueChange = { searchText = it },
+                onSubmit = ::submitCurrentSearch,
+                onClear = { searchText = ""; submittedQuery = "" },
+                hybrid = hybrid
             )
-        )
 
-        // The mode switch belongs to a result set, not to the empty search
-        // screen. It appears immediately after the first submitted query and
-        // sits directly below the field as a single full-width segmented control.
-        AnimatedVisibility(
-            visible = submittedQuery.isNotBlank() && online && !artistVisible,
-            enter = fadeIn(tween(160)) + expandVertically(tween(190)),
-            exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
-        ) {
-            Column {
-                Spacer(Modifier.height(10.dp))
-                SearchSegmentedControl(
-                    selected = searchTab,
-                    trackCount = state.remoteTracks.size,
-                    albumCount = state.remoteAlbums.size,
-                    playlistCount = remotePlaylists.size,
-                    onSelected = { tab ->
-                        keyboardController?.hide()
-                        focusManager.clearFocus(force = true)
-                        searchTab = tab
-                    }
+            // The mode switch belongs to a result set, not to the empty search
+            // screen. It appears immediately after the first submitted query and
+            // sits directly below the field as a single full-width segmented control.
+            AnimatedVisibility(
+                visible = submittedQuery.isNotBlank() && online,
+                enter = fadeIn(tween(160)) + expandVertically(tween(190)),
+                exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
+            ) {
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    SearchSegmentedControl(
+                        selected = searchTab,
+                        trackCount = state.remoteTracks.size,
+                        albumCount = state.remoteAlbums.size,
+                        playlistCount = remotePlaylists.size,
+                        onSelected = { tab ->
+                            keyboardController?.hide()
+                            focusManager.clearFocus(force = true)
+                            searchTab = tab
+                        }
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = submittedQuery.isNotBlank() && (
+                    (searchTab != SearchTab.PLAYLISTS && state.isSearching) ||
+                        (searchTab == SearchTab.PLAYLISTS && playlistsLoading)
+                ),
+                enter = fadeIn(tween(150)) + expandVertically(spring(stiffness = Spring.StiffnessMedium)),
+                exit = fadeOut(tween(120)) + shrinkVertically(spring(stiffness = Spring.StiffnessMedium))
+            ) {
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    color = VaultColors.Accent,
+                    trackColor = VaultColors.Surface2
                 )
             }
-        }
 
-        AnimatedVisibility(
-            visible = !artistVisible && submittedQuery.isNotBlank() && (
-                (searchTab != SearchTab.PLAYLISTS && state.isSearching) ||
-                    (searchTab == SearchTab.PLAYLISTS && playlistsLoading)
-            ),
-            enter = fadeIn(tween(150)) + expandVertically(spring(stiffness = Spring.StiffnessMedium)),
-            exit = fadeOut(tween(120)) + shrinkVertically(spring(stiffness = Spring.StiffnessMedium))
-        ) {
-            LinearProgressIndicator(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
-                color = VaultColors.Accent,
-                trackColor = VaultColors.Surface2
-            )
+            Spacer(Modifier.height(8.dp))
         }
-
-        Spacer(Modifier.height(8.dp))
 
         if (!online) {
             Text(stringResource(R.string.ui_biblioteca_sin_conexion_3f2054), color = VaultColors.Accent)
@@ -457,32 +430,57 @@ internal fun SearchScreen(
                 } },
                 update = { offlineAdapter.update(offlineTracks, emptyList(), emptyList(), state.selectedTrackId, isPlaying) }
             )
-        } else Column(Modifier.fillMaxWidth().weight(1f)) {
-            if (activeArtistProfile != null) {
-                val profile = activeArtistProfile
-                SearchArtistHeader(
-                    artist = profile.artist,
-                    loading = profile.loading,
-                    onBack = { artistDismissedQuery = submittedQuery },
-                    onPlay = profile.tracks.firstOrNull()?.let { first -> { vm.playRemote(first) } }
-                )
-                SearchArtistTabs(
-                    songsLabel = artistSongsTitle,
-                    albumsLabel = artistAlbumsTitle,
-                    selectedTab = artistTab,
-                    onSelect = { artistTab = it }
-                )
-                Spacer(Modifier.height(2.dp))
-            }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+        } else if (activeArtistProfile != null) {
+            val profile = activeArtistProfile
+            ArtistProfileContent(
+                profile = profile,
+                artistTab = artistTab,
+                onArtistTabChange = { tab ->
+                    keyboardController?.hide()
+                    focusManager.clearFocus(force = true)
+                    artistTab = tab
+                },
+                songsLabel = artistSongsTitle,
+                albumsLabel = artistAlbumsTitle,
+                noSongsLabel = artistNoSongsTitle,
+                noAlbumsLabel = artistNoAlbumsTitle,
+                onBack = { artistDismissedQuery = submittedQuery },
+                onPlayFirst = profile.tracks.firstOrNull()?.let { first -> { vm.playRemote(first) } },
+                onAlbumClick = vm::openRemoteAlbum,
+                onTrackClick = vm::playRemote,
+                onCancelDownload = vm::cancelDownload,
+                onMoreAction = { track, action ->
+                    actionTrack = track
+                    actionAction = action
+                },
+                downloadedIds = downloadedIds,
+                downloadProgress = downloadProgress,
+                selectedTrackId = jamSelectedTrackId,
+                isPlaying = isPlaying,
+                jamFeedback = displayJamFeedback,
+                favoriteIds = favoriteIds,
+                searchField = {
+                    Column {
+                        SearchField(
+                            value = searchText,
+                            onValueChange = { searchText = it },
+                            onSubmit = ::submitCurrentSearch,
+                            onClear = { searchText = ""; submittedQuery = "" },
+                            hybrid = hybrid
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            )
+        } else {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
             // Skeleton placeholders while the search is in flight and no rows
             // exist yet: the shape of the final content instead of a blank gap.
-            val artistContentLoading = activeArtistProfile != null && activeArtistProfile.loading &&
-                activeArtistProfile.tracks.isEmpty() && activeArtistProfile.albums.isEmpty()
-            if (artistContentLoading || (activeArtistProfile == null && submittedQuery.isNotBlank() &&
+            if (submittedQuery.isNotBlank() &&
                 (((searchTab == SearchTab.TRACKS && state.isSearching && state.remoteTracks.isEmpty()) ||
                     (searchTab == SearchTab.ALBUMS && state.isSearching && state.remoteAlbums.isEmpty()) ||
-                    (searchTab == SearchTab.PLAYLISTS && playlistsLoading && remotePlaylists.isEmpty()))))
+                    (searchTab == SearchTab.PLAYLISTS && playlistsLoading && remotePlaylists.isEmpty())))
             ) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
                     repeat(7) { SkeletonRow() }
@@ -776,6 +774,52 @@ internal fun CachedCover(
         modifier = modifier,
         contentScale = contentScale,
         onError = { if (imageUrl != url) useOriginal = true }
+    )
+}
+
+@Composable
+private fun SearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onClear: () -> Unit,
+    hybrid: Boolean
+) {
+    OutlinedTextField(
+        value = value,
+        placeholder = { Text("Canciones, artistas o playlists", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        leadingIcon = {
+            IconButton(onClick = onSubmit, enabled = value.isNotBlank()) {
+                Icon(Icons.Default.Search, stringResource(R.string.ui_buscar_a62405), tint = VaultColors.Accent)
+            }
+        },
+        trailingIcon = if (value.isNotEmpty()) {
+            {
+                IconButton(onClick = onClear) {
+                    Icon(
+                        Icons.Default.Close,
+                        stringResource(R.string.ui_limpiar_busqueda_493ecd),
+                        tint = VaultColors.TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        } else null,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+        shape = RoundedCornerShape(if (hybrid) 16.dp else 10.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = VaultColors.Accent,
+            unfocusedBorderColor = VaultColors.Surface3,
+            focusedContainerColor = VaultColors.Surface1,
+            unfocusedContainerColor = VaultColors.Surface1,
+            focusedTextColor = VaultColors.TextPrimary,
+            unfocusedTextColor = VaultColors.TextPrimary,
+            cursorColor = VaultColors.Accent
+        )
     )
 }
 
