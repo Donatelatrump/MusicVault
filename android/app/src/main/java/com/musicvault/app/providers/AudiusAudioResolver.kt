@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 
 /** Anonymous access only. Beta accepts original lossless files, never MP3 relabelled as HiFi. */
 internal object AudiusAudioResolver {
-    private val http = OkHttpClient.Builder().callTimeout(4, TimeUnit.SECONDS).build()
+    private val http = com.musicvault.app.network.NetworkClients.builder().callTimeout(4, TimeUnit.SECONDS).build()
     data class Candidate(val id: String, val extension: String)
     private fun normalize(value: String) = Normalizer.normalize(value, Normalizer.Form.NFD)
         .replace(Regex("\\p{M}"), "").lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")

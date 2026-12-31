@@ -14,13 +14,32 @@ class SearchCoordinator(private val catalog: CatalogRepository) {
     ): Job = scope.launch {
         try {
             var albums: List<CatalogAlbum> = emptyList()
+            var fastTracks: List<CatalogTrack> = emptyList()
             coroutineScope {
-                launch { withTimeoutOrNull(fastTrackTimeout) { catalog.searchTracksFast(query, 40) }.orEmpty().takeIf { it.isNotEmpty() }?.let(onTracks) }
-                launch { albums = withTimeoutOrNull(fastAlbumTimeout) { catalog.searchAlbumsFast(query, 20) }.orEmpty(); if (albums.isNotEmpty()) onAlbums(albums) }
+                launch {
+                    fastTracks = withTimeoutOrNull(fastTrackTimeout) { catalog.searchTracksFast(query, 40) }.orEmpty()
+                    fastTracks.takeIf { it.isNotEmpty() }?.let(onTracks)
+                }
+                launch {
+                    albums = withTimeoutOrNull(fastAlbumTimeout) { catalog.searchAlbumsFast(query, 20) }.orEmpty()
+                    if (albums.isNotEmpty()) onAlbums(albums)
+                }
             }
             coroutineScope {
-                launch { withTimeoutOrNull(refineTrackTimeout) { catalog.searchTracksMerged(query, 40) }.orEmpty().takeIf { it.isNotEmpty() }?.let(onTracks) }
-                if (albums.isEmpty()) launch { withTimeoutOrNull(refineAlbumTimeout) { catalog.searchAlbumsMerged(query, 20) }.orEmpty().takeIf { it.isNotEmpty() }?.let(onAlbums) }
+                // The fast page paints immediately; always refine in the
+                // background so later merged/YouTube results are not lost.
+                launch {
+                    withTimeoutOrNull(refineTrackTimeout) { catalog.searchTracksMerged(query, 40) }
+                        .orEmpty()
+                        .takeIf { it.isNotEmpty() && it != fastTracks }
+                        ?.let(onTracks)
+                }
+                if (albums.isEmpty()) launch {
+                    withTimeoutOrNull(refineAlbumTimeout) { catalog.searchAlbumsMerged(query, 20) }
+                        .orEmpty()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let(onAlbums)
+                }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { onFailure(error) }

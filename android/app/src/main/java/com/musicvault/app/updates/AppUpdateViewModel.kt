@@ -24,7 +24,7 @@ internal data class AppUpdateState(val checking: Boolean = false, val release: A
 internal class AppUpdateViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
     private val prefs = AppPreferences.prefs(app)
-    private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
+    private val client = com.musicvault.app.network.NetworkClients.builder().connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build()
     private val installed = app.packageManager.getPackageInfo(app.packageName, 0)
     val installedVersion: String = installed.versionName.orEmpty()

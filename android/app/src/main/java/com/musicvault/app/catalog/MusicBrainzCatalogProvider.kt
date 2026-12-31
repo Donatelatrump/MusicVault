@@ -1,14 +1,13 @@
 package com.musicvault.app.catalog
 
+import com.musicvault.app.network.NetworkClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.URLEncoder
-import java.net.URL
 
 /**
  * MusicBrainz metadata provider.
@@ -40,20 +39,14 @@ class MusicBrainzCatalogProvider : CatalogProvider {
                     val query = params.entries.joinToString("&") {
                         "${URLEncoder.encode(it.key, "UTF-8")}=${URLEncoder.encode(it.value, "UTF-8")}"
                     }
-                    val connection = (URL("$BASE/$path?$query&fmt=json").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"; doInput = true; useCaches = false
-                        connectTimeout = 15_000; readTimeout = 20_000
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("User-Agent", USER_AGENT)
-                    }
-                    try {
-                        val status = connection.responseCode
-                        if (status !in 200..299) {
-                            val body = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
-                            throw IllegalStateException("MusicBrainz HTTP $status" + if (body.isNotBlank()) ": ${body.take(240)}" else "")
-                        }
-                        JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    } finally { connection.disconnect() }
+                    JSONObject(
+                        NetworkClients.getText(
+                            url = "$BASE/$path?$query&fmt=json",
+                            headers = mapOf("Accept" to "application/json", "User-Agent" to USER_AGENT),
+                            client = NetworkClients.long,
+                            errorLabel = "MusicBrainz HTTP"
+                        )
+                    )
                 }
                 lastRequestAt = System.currentTimeMillis()
                 return@withLock result

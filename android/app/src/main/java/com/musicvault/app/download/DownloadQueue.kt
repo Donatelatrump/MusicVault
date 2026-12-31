@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.withTransaction
 import androidx.work.*
 import com.musicvault.app.data.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,11 +44,41 @@ object DownloadQueue {
                     }
                 }
             }
-            requests.forEach { schedule(context, it) }
+            // Enqueue every unique work item first, then wait for the batch
+            // instead of paying the WorkManager binder round-trip per track.
+            val failures = mutableListOf<Throwable>()
+            val operations = mutableListOf<Operation>()
+            requests.forEach { item ->
+                try {
+                    operations += schedule(context, item)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    failures += failure
+                }
+            }
+            operations.forEach { operation ->
+                try {
+                    operation.result.get()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    failures += failure
+                }
+            }
+            if (failures.isNotEmpty()) {
+                val first = failures.first()
+                android.util.Log.e("MusicVaultDownload", "Could not schedule ${failures.size} download(s)", first)
+                throw IllegalStateException(
+                    "No se pudo programar ${failures.size} descarga(s): " +
+                        first.message.orEmpty().ifBlank { first.javaClass.simpleName },
+                    first
+                )
+            }
         }
     }
 
-    private fun schedule(context: Context, item: DownloadQueueEntity) {
+    private fun schedule(context: Context, item: DownloadQueueEntity): Operation {
         val constraints = Constraints.Builder().setRequiresStorageNotLow(true).setRequiresCharging(item.requiresCharging)
         if (item.wifiOnly && android.os.Build.VERSION.SDK_INT >= 28) {
             constraints.setRequiredNetworkRequest(android.net.NetworkRequest.Builder()
@@ -63,7 +94,7 @@ object DownloadQueue {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .addTag("musicvault-download")
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("download-${item.generation}", ExistingWorkPolicy.KEEP, work).result.get()
+        return WorkManager.getInstance(context).enqueueUniqueWork("download-${item.generation}", ExistingWorkPolicy.KEEP, work)
     }
 
     suspend fun cancel(context: Context, id: String) = withContext(Dispatchers.IO) {
@@ -87,7 +118,7 @@ object DownloadQueue {
                 progress = 0, attempts = 0, error = null, updatedAt = System.currentTimeMillis(),
                 quality = DownloadPreferences.quality(context).name)
             dao.save(updated)
-            schedule(context, updated)
+            schedule(context, updated).result.get()
         }
     }
 
@@ -103,7 +134,7 @@ object DownloadQueue {
             dao.pending().forEach { row ->
                 val info = wm.getWorkInfoById(UUID.fromString(row.generation)).get()
                 when {
-                    info == null -> schedule(context, row)
+                    info == null -> schedule(context, row).result.get()
                     info.state == WorkInfo.State.CANCELLED -> dao.cancel(row.id)
                     info.state.isFinished -> dao.update(row.id, row.generation, "failed", row.progress,
                         "La tarea se interrumpió. Puedes reintentarla.", row.attempts)

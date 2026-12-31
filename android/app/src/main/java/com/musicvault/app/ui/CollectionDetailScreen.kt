@@ -257,6 +257,9 @@ internal fun RemoteAlbumDetail(
     val trackItems = remember(tracks) { tracks.map { RemoteResultItem.TrackItem(it) } }
     val albumKey = remember(album.provider, album.id) { "${album.provider}:${album.id}" }
     val albumDownloading = albumKey in albumDownloads
+    LaunchedEffect(albumKey, tracks) {
+        if (tracks.isNotEmpty() && !loading) vm.prewarmVisibleAlbumWindow(0, 4)
+    }
 
     Column(
         Modifier
@@ -467,6 +470,17 @@ internal fun RemoteAlbumDetail(
                         // animations only add layout work here.
                         itemAnimator = null
                         overScrollMode = RecyclerView.OVER_SCROLL_IF_CONTENT_SCROLLS
+                        addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                                if (newState != RecyclerView.SCROLL_STATE_IDLE) return
+                                val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
+                                val first = lm.findFirstVisibleItemPosition()
+                                val last = lm.findLastVisibleItemPosition()
+                                if (first != RecyclerView.NO_POSITION && last != RecyclerView.NO_POSITION) {
+                                    vm.prewarmVisibleAlbumWindow(first, last)
+                                }
+                            }
+                        })
                     }
                 },
                 update = { recyclerView ->

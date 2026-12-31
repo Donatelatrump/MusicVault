@@ -33,7 +33,7 @@ data class ScrobbleStatus(val enabled: Boolean = false, val pending: Int = 0, va
 object ListenBrainz {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val uploadLock = Mutex()
-    private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+    private val http = com.musicvault.app.network.NetworkClients.builder().callTimeout(15, TimeUnit.SECONDS).build()
     private val mutableState = MutableStateFlow(ScrobbleStatus())
     val state = mutableState.asStateFlow()
     private var previousTrack: String? = null

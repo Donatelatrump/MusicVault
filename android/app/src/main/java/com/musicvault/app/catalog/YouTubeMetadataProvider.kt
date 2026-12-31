@@ -15,13 +15,21 @@ class YouTubeMetadataProvider : CatalogProvider {
         private const val MAX_PAGE_LIMIT = 25
     }
 
-    private val queryCache = ConcurrentHashMap<String, List<CatalogTrack>>()
-    private val infoCache = ConcurrentHashMap<String, CatalogTrack>()
+    private val queryCache = object : LinkedHashMap<String, List<CatalogTrack>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<CatalogTrack>>?): Boolean = size > 64
+    }
+    private val infoCache = object : LinkedHashMap<String, CatalogTrack>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CatalogTrack>?): Boolean = size > 256
+    }
+
+    private fun cachedQuery(key: String): List<CatalogTrack>? = synchronized(queryCache) { queryCache[key] }
+    private fun cacheQuery(key: String, value: List<CatalogTrack>) { synchronized(queryCache) { queryCache[key] = value } }
+    private fun cacheInfo(item: CatalogTrack) { synchronized(infoCache) { infoCache[item.sourceId ?: item.id] = item } }
 
     override suspend fun searchTracks(query: String, limit: Int): List<CatalogTrack> {
         val normalized = query.trim().lowercase()
         if (normalized.isBlank()) return emptyList()
-        queryCache[cacheKey(normalized, limit)]?.let { return it }
+        cachedQuery(cacheKey(normalized, limit))?.let { return it }
 
         val newPipeResults = try {
             NewPipeStreamResolver.searchYoutube(query, limit.coerceIn(1, MAX_PAGE_LIMIT)).map { item ->
@@ -58,8 +66,8 @@ class YouTubeMetadataProvider : CatalogProvider {
         }
 
         if (newPipeResults.isNotEmpty()) {
-            queryCache[cacheKey(normalized, limit)] = newPipeResults
-            newPipeResults.forEach { item -> infoCache[item.sourceId ?: item.id] = item }
+            cacheQuery(cacheKey(normalized, limit), newPipeResults)
+            newPipeResults.forEach(::cacheInfo)
         }
         return newPipeResults
     }

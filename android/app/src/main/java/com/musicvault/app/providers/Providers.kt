@@ -2,8 +2,10 @@ package com.musicvault.app.providers
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.musicvault.app.catalog.CatalogTrack
+import com.musicvault.app.network.NetworkClients
 import com.musicvault.app.player.StreamingCache
 import com.musicvault.app.download.DownloadQuality
 import androidx.media3.datasource.cache.CacheWriter
@@ -82,14 +84,70 @@ object Providers {
     private val youtubeMatches = ConcurrentHashMap<String, CachedYoutubeMatch>()
     // One resolver per logical track. Search/Home warmup and a user tap join the
     // same extraction instead of starting two expensive extractor processes.
-    private val streamResolutionLocks = ConcurrentHashMap<String, Mutex>()
+    private class ResolutionLock {
+        val mutex = Mutex()
+        var users = 0
+    }
+    private val lockGuard = Any()
+    private val streamResolutionLocks = HashMap<String, ResolutionLock>()
+    private val downloadHttp by lazy {
+        NetworkClients.builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     fun init(context: Context) {
         val app = context.applicationContext
         appContext = app
+        YoutubeMatchStore.initialize(app)
         // NewPipe init is local/cheap (no network); make the primary resolver
         // ready before the first tap. Network extraction remains off-main-thread.
         runCatching { NewPipeStreamResolver.init() }
+    }
+
+    private fun acquireResolutionLock(key: String): ResolutionLock = synchronized(lockGuard) {
+        val lock = streamResolutionLocks.getOrPut(key) { ResolutionLock() }
+        lock.users++
+        lock
+    }
+
+    private fun releaseResolutionLock(key: String, lock: ResolutionLock) {
+        synchronized(lockGuard) {
+            lock.users--
+            if (lock.users == 0) streamResolutionLocks.remove(key, lock)
+        }
+    }
+
+    private suspend fun <T> withResolutionLock(key: String, block: suspend () -> T): T {
+        val lock = acquireResolutionLock(key)
+        try {
+            return lock.mutex.withLock { block() }
+        } finally {
+            releaseResolutionLock(key, lock)
+        }
+    }
+
+    private fun removeResolvedEntries(base: String) {
+        val prefix = "$base:"
+        val iterator = resolvedStreams.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key == base || entry.key.startsWith(prefix)) iterator.remove()
+        }
+    }
+
+    private fun removeStreamEntries(base: String) {
+        val prefix = "$base:"
+        removeResolvedEntries(base)
+        val matchIterator = youtubeMatches.entries.iterator()
+        while (matchIterator.hasNext()) {
+            val entry = matchIterator.next()
+            if (entry.key == base || entry.key.startsWith(prefix)) matchIterator.remove()
+        }
     }
 
     fun isInitialized(): Boolean = appContext != null
@@ -117,23 +175,23 @@ object Providers {
             return@withContext null
         }
         val selectedQuality = audioQuality ?: com.musicvault.app.download.DownloadPreferences.streamQuality(context)
-        val key = streamResolutionKey(cacheKey, sourceUrl, name, author) + ":" + selectedQuality.name
-        val lock = streamResolutionLocks.getOrPut(key) { Mutex() }
+        val baseKey = streamResolutionKey(cacheKey, sourceUrl, name, author)
+        val key = baseKey + ":" + selectedQuality.name
 
-        lock.withLock {
+        return@withContext withResolutionLock(key) {
             val now = SystemClock.elapsedRealtime()
             pruneStreamCaches(now)
             if (!forceRefresh) {
                 resolvedStreams[key]?.takeIf { it.expiresAtMs > now }?.let { cached ->
-                    android.util.Log.d("MusicVaultStreamPerf", "stream-cache-hit key=$key")
-                    return@withLock cached.value
+                    Log.d("MusicVaultStreamPerf", "stream-cache-hit key=$key")
+                    return@withResolutionLock cached.value
                 }
             } else {
                 // A forced refresh after a playback error must also drop the
                 // remembered YouTube match: keeping it would retry the same
                 // broken/unavailable video instead of searching for another one.
-                resolvedStreams.remove(key)
-                youtubeMatches.remove(key)
+                removeStreamEntries(baseKey)
+                YoutubeMatchStore.removeWithPrefix(baseKey)
             }
 
             if (selectedQuality == DownloadQuality.BETA) {
@@ -146,7 +204,7 @@ object Providers {
                 if (beta != null) {
                     resolvedStreams[key] = CachedStream(beta, SystemClock.elapsedRealtime() + STREAM_URL_TTL_MS)
                     mutableFailure.value = null
-                    return@withLock beta
+                    return@withResolutionLock beta
                 }
             }
             val totalStarted = SystemClock.elapsedRealtime()
@@ -159,7 +217,17 @@ object Providers {
                 if (direct == null) {
                     youtubeMatches[key]?.takeIf { it.expiresAtMs > now }?.let { cached ->
                         direct = cached.url
-                        android.util.Log.d("MusicVaultStreamPerf", "youtube-match cache key=$key")
+                        Log.d("MusicVaultStreamPerf", "youtube-match cache key=$key")
+                    }
+                }
+                if (direct == null) {
+                    YoutubeMatchStore.get(baseKey)?.let { persisted ->
+                        direct = persisted
+                        youtubeMatches[key] = CachedYoutubeMatch(
+                            persisted,
+                            SystemClock.elapsedRealtime() + YOUTUBE_MATCH_TTL_MS
+                        )
+                        Log.d("MusicVaultStreamPerf", "youtube-match disk-cache key=$key")
                     }
                 }
 
@@ -185,6 +253,7 @@ object Providers {
                             matched,
                             SystemClock.elapsedRealtime() + YOUTUBE_MATCH_TTL_MS
                         )
+                        YoutubeMatchStore.put(baseKey, matched)
                     }
                 }
 
@@ -215,7 +284,7 @@ object Providers {
                             "resolver=newpipe total=${SystemClock.elapsedRealtime() - totalStarted}ms key=$key"
                         )
                         mutableFailure.value = null
-                        return@withLock newPipe
+                        return@withResolutionLock newPipe
                     }
                 }
 
@@ -253,20 +322,28 @@ object Providers {
         com.musicvault.app.settings.AppPreferences.awaitReady(context)
         if (prefs(context).getBoolean("offline_mode", false)) return@withContext false
         val selectedQuality = com.musicvault.app.download.DownloadPreferences.streamQuality(context)
-        val key = streamResolutionKey(cacheKey, sourceUrl, name, author) + ":" + selectedQuality.name
+        val baseKey = streamResolutionKey(cacheKey, sourceUrl, name, author)
+        val key = baseKey + ":" + selectedQuality.name
         val now = SystemClock.elapsedRealtime()
         youtubeMatches[key]?.takeIf { it.expiresAtMs > now }?.let { return@withContext true }
-        val lock = streamResolutionLocks.getOrPut(key) { Mutex() }
-        lock.withLock {
+        YoutubeMatchStore.get(baseKey)?.let { persisted ->
+            youtubeMatches[key] = CachedYoutubeMatch(persisted, SystemClock.elapsedRealtime() + YOUTUBE_MATCH_TTL_MS)
+            return@withContext true
+        }
+        withResolutionLock(key) {
             youtubeMatches[key]?.takeIf { it.expiresAtMs > SystemClock.elapsedRealtime() }?.let {
-                return@withLock true
+                return@withResolutionLock true
             }
-            return@withLock try {
+            YoutubeMatchStore.get(baseKey)?.let {
+                return@withResolutionLock true
+            }
+            return@withResolutionLock try {
                 val started = SystemClock.elapsedRealtime()
                 val url = NewPipeStreamResolver.findYoutubeMatch(name, author)
                 android.util.Log.d("MusicVaultStreamPerf", "prewarm-newpipe-match ${SystemClock.elapsedRealtime() - started}ms key=$key")
                 if (url != null) {
                     youtubeMatches[key] = CachedYoutubeMatch(url, SystemClock.elapsedRealtime() + YOUTUBE_MATCH_TTL_MS)
+                    YoutubeMatchStore.put(baseKey, url)
                     true
                 } else false
             } catch (error: Exception) {
@@ -279,10 +356,13 @@ object Providers {
         }
     }
 
-    fun invalidateStream(cacheKey: String) {
-        val prefix = "id:${cacheKey.trim()}"
-        resolvedStreams.remove(prefix)
-        youtubeMatches.remove(prefix)
+    suspend fun invalidateStream(cacheKey: String) = withContext(Dispatchers.IO) {
+        // Real stream keys end with ":<QUALITY>"; remove every quality variant
+        // plus the durable match, otherwise an expired/broken video would keep
+        // being reused after playback errors.
+        val base = "id:${cacheKey.trim()}"
+        removeStreamEntries(base)
+        YoutubeMatchStore.removeWithPrefix(base)
     }
 
     /** Stores only the failing stage and error type; LocalDiagnostics redacts URLs/secrets. */
@@ -353,7 +433,7 @@ object Providers {
                         // paying for the slower yt-dlp downloader below.
                         for (attempt in 0..1) {
                             if (attempt > 0) {
-                                resolvedStreams.remove(streamResolutionKey(cachedId, sourceUrl, name, author))
+                                removeResolvedEntries(streamResolutionKey(cachedId, sourceUrl, name, author))
                                 com.musicvault.app.diagnostics.LocalDiagnostics.record(context, "stream", "cache_url_refresh")
                             }
                             val stream = resolveStream(
@@ -412,6 +492,7 @@ object Providers {
                     "Modo sin conexión activo. Tu descarga sigue pendiente hasta desactivarlo.",
                     ProviderFailure(ProviderErrorKind.OFFLINE, "Modo sin conexión activo", ProviderAction.RECONNECT, false))
 
+                val downloadStarted = SystemClock.elapsedRealtime()
                 val stream = resolveStream(
                     name = name,
                     author = author,
@@ -419,6 +500,7 @@ object Providers {
                     cacheKey = cacheKey,
                     audioQuality = quality
                 )
+                val streamMs = SystemClock.elapsedRealtime() - downloadStarted
                 if (cancelledRequests.remove(requestId ?: "")) {
                     throw CancellationException("Descarga cancelada")
                 }
@@ -446,16 +528,11 @@ object Providers {
                 }
 
                 val tmpFile = File(stagingDir, "audio.${stream.extension}")
-                val http = okhttp3.OkHttpClient.Builder()
-                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .retryOnConnectionFailure(true)
-                    .build()
+                val http = downloadHttp
                 val request = okhttp3.Request.Builder().url(streamUrl).build()
                 val call = http.newCall(request)
                 activeProcesses[requestId ?: "no-id"] = call
+                val bodyStarted = SystemClock.elapsedRealtime()
                 try {
                     call.execute().use { response ->
                         if (!response.isSuccessful) {
@@ -473,7 +550,7 @@ object Providers {
                         var bytesRead = 0L
                         body.byteStream().use { input ->
                             tmpFile.outputStream().use { output ->
-                                val buffer = ByteArray(8192)
+                                val buffer = ByteArray(64 * 1024)
                                 while (true) {
                                     val read = input.read(buffer)
                                     if (read < 0) break
@@ -487,6 +564,10 @@ object Providers {
                                 }
                             }
                         }
+                        Log.d(
+                            "MusicVaultDownload",
+                            "body id=${requestId ?: "-"} bytes=$bytesRead ${SystemClock.elapsedRealtime() - bodyStarted}ms resolve=${streamMs}ms"
+                        )
                     }
                 } finally {
                     requestId?.let { activeProcesses.remove(it) }
@@ -499,7 +580,9 @@ object Providers {
                         ProviderFailure(ProviderErrorKind.UNAVAILABLE, "Empty download", ProviderAction.RETRY, false))
                 }
 
+                val tagStarted = SystemClock.elapsedRealtime()
                 val tagged = AudioTagger.embed(context, tmpFile, AudioTags(name, author, albumTitle, coverUri), requestId)
+                Log.d("MusicVaultDownload", "tag id=${requestId ?: "-"} ${SystemClock.elapsedRealtime() - tagStarted}ms")
                 if (requestId != null && cancelledRequests.remove(requestId)) {
                     stagingDir.deleteRecursively()
                     throw CancellationException("Descarga cancelada")
@@ -535,6 +618,7 @@ object Providers {
                 val treeUri = prefs(context).getString(DOWNLOAD_TREE_PREF, null)
                     ?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse)
                 if (treeUri != null) {
+                    val safStarted = SystemClock.elapsedRealtime()
                     val safResult = runCatching {
                         val tree = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, treeUri)
                             ?: throw IllegalStateException("La URI persistida no es válida en este dispositivo")
@@ -543,10 +627,11 @@ object Providers {
                         try {
                             val out = context.contentResolver.openOutputStream(doc.uri)
                                 ?: throw IllegalStateException("No se pudo abrir el archivo en la carpeta seleccionada")
-                            out.use { finalFile.inputStream().use { input -> input.copyTo(it) } }
+                            out.use { finalFile.inputStream().use { input -> input.copyTo(it, 64 * 1024) } }
                             doc
                         } catch (failure: Throwable) { doc.delete(); throw failure }
                     }
+                    Log.d("MusicVaultDownload", "saf id=${requestId ?: "-"} ${SystemClock.elapsedRealtime() - safStarted}ms ok=${safResult.isSuccess}")
                     safResult.fold(
                         onSuccess = { document ->
                             finalFile.delete()
@@ -623,11 +708,13 @@ object Providers {
             val mime = mimeFor(destination.extension)
             val treeUri = prefs(context).getString(DOWNLOAD_TREE_PREF, null)?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse)
             if (treeUri != null) {
+                val safStarted = SystemClock.elapsedRealtime()
                 val tree = checkNotNull(androidx.documentfile.provider.DocumentFile.fromTreeUri(context, treeUri))
                 val doc = checkNotNull(tree.createFile(mime, destination.nameWithoutExtension))
                 try {
-                    checkNotNull(context.contentResolver.openOutputStream(doc.uri)).use { out -> destination.inputStream().use { it.copyTo(out) } }
+                    checkNotNull(context.contentResolver.openOutputStream(doc.uri)).use { out -> destination.inputStream().use { it.copyTo(out, 64 * 1024) } }
                 } catch (failure: Throwable) { doc.delete(); throw failure }
+                Log.d("MusicVaultDownload", "saf-cache id=${requestId ?: "-"} ${SystemClock.elapsedRealtime() - safStarted}ms")
                 destination.delete()
                 onProgress(100)
                 return ProviderResult.Success(doc.uri.toString(), doc.name ?: destination.name, mime, doc.uri.toString())

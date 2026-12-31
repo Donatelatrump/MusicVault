@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +50,7 @@ import com.musicvault.app.jams.JamTrackFeedback
 import com.musicvault.app.jams.JamTrackStatus
 import com.musicvault.app.ui.search.MoreAction
 import com.musicvault.app.ui.theme.VaultColors
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -73,7 +75,8 @@ internal fun ArtistProfileContent(
     jamFeedback: Map<String, JamTrackFeedback>,
     favoriteIds: Set<String>,
     searchField: @Composable () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onVisibleTracksChange: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(profile.artist.id) {
@@ -81,6 +84,18 @@ internal fun ArtistProfileContent(
     }
     LaunchedEffect(artistTab) {
         if (listState.firstVisibleItemIndex > 1) listState.scrollToItem(1)
+    }
+    LaunchedEffect(listState, artistTab, profile.artist.id) {
+        if (artistTab != 0) return@LaunchedEffect
+        snapshotFlow {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) Int.MIN_VALUE to Int.MIN_VALUE
+            else visible.first().index to visible.last().index
+        }
+            .distinctUntilChanged()
+            .collect { (first, last) ->
+                if (first != Int.MIN_VALUE) onVisibleTracksChange(first, last)
+            }
     }
     LazyColumn(
         state = listState,

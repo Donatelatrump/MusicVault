@@ -1,6 +1,6 @@
 # MusicVault Android
 
-Versión de esta implementación: 0.6.30 (versionCode 53). Kotlin/Compose, Room y Media3; Android 8+ (API 26), target/compile SDK 36.
+Versión de esta implementación: 0.6.31 (versionCode 54). Kotlin/Compose, Room y Media3; Android 8+ (API 26), target/compile SDK 36.
 
 Documentación integral, dependencias y construcción de listas visuales: [PROYECTO_ANDROID_COMPLETO.md](docs/PROYECTO_ANDROID_COMPLETO.md). Funciones incorporadas y límites: [ROADMAP_ANDROID_IMPLEMENTADA.md](docs/ROADMAP_ANDROID_IMPLEMENTADA.md).
 

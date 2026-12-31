@@ -4,9 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.musicvault.app.network.NetworkClients
 import com.yausername.ffmpeg.FFmpeg
 import kotlinx.coroutines.*
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -17,17 +17,29 @@ data class AudioTags(val title: String, val artist: String, val album: String? =
 /** Identical tagging for fresh downloads and completed streaming cache promotions. */
 object AudioTagger {
     private val processes = ConcurrentHashMap<String, Process>()
-    private val http = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
+    private val http = NetworkClients.builder().callTimeout(8, TimeUnit.SECONDS).build()
+    @Volatile private var ffmpegInitialized = false
     fun cancel(requestId: String) { processes.remove(requestId)?.destroyForcibly() }
 
+    private fun ensureFfmpeg(context: Context) {
+        if (ffmpegInitialized) return
+        synchronized(this) {
+            if (ffmpegInitialized) return
+            FFmpeg.getInstance().init(context.applicationContext)
+            ffmpegInitialized = true
+        }
+    }
+
     suspend fun embed(context: Context, audio: File, tags: AudioTags, requestId: String?): File = withContext(Dispatchers.IO) {
+        val totalStarted = android.os.SystemClock.elapsedRealtime()
         ensureActive()
-        FFmpeg.getInstance().init(context.applicationContext)
+        ensureFfmpeg(context)
         val nativeWebm = audio.extension.lowercase() in setOf("webm", "opus", "ogg")
         val nativeLossless = audio.extension.lowercase() in setOf("flac", "alac", "wav", "aiff")
         val ext = if (nativeLossless) audio.extension.lowercase() else if (nativeWebm) (if (audio.extension.equals("webm", true)) "webm" else "ogg") else if (audio.extension.equals("mp3", true)) "mp3" else "m4a"
         val output = File(audio.parentFile, "${audio.nameWithoutExtension}.tagged.$ext")
         val artwork = File(audio.parentFile, "${audio.nameWithoutExtension}.cover.jpg")
+        val coverStarted = android.os.SystemClock.elapsedRealtime()
         val cover = tags.coverUri?.takeUnless { nativeWebm || nativeLossless }?.let { uri ->
             try {
                 val bytes = runInterruptible {
@@ -57,6 +69,7 @@ object AudioTagger {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null } // Optional artwork may disappear without discarding the audio.
         }
+        val coverMs = android.os.SystemClock.elapsedRealtime() - coverStarted
         val command = mutableListOf(File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so").absolutePath,
             "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", audio.absolutePath)
         if (cover != null) command.addAll(listOf("-i", cover.absolutePath))
@@ -70,6 +83,7 @@ object AudioTagger {
         else if (ext == "m4a") command.addAll(listOf("-movflags", "+faststart"))
         command.add(output.absolutePath)
         var process: Process? = null
+        val ffmpegStarted = android.os.SystemClock.elapsedRealtime()
         try {
             runInterruptible {
                 val builder = ProcessBuilder(command).redirectErrorStream(true)
@@ -79,11 +93,20 @@ object AudioTagger {
                 val active = builder.start()
                 process = active
                 requestId?.let { processes[it] = active }
-                active.inputStream.use { input -> while (input.read(ByteArray(4096)) >= 0) { if (Thread.currentThread().isInterrupted) throw InterruptedException() } }
+                val buffer = ByteArray(4096)
+                active.inputStream.use { input ->
+                    while (input.read(buffer) >= 0) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    }
+                }
                 check(active.waitFor() == 0 && output.length() > 0) { "No se pudieron guardar los tags de audio" }
             }
             ensureActive()
             audio.delete()
+            android.util.Log.d(
+                "MusicVaultDownload",
+                "tag-detail id=${requestId ?: "-"} cover=${coverMs}ms ffmpeg=${android.os.SystemClock.elapsedRealtime() - ffmpegStarted}ms total=${android.os.SystemClock.elapsedRealtime() - totalStarted}ms"
+            )
             output
         } catch (failure: Throwable) {
             output.delete()

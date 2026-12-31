@@ -24,7 +24,7 @@ internal inline fun <T> lyricsAttempt(block: () -> T): T? = try {
 }
 
 internal object LyricsRequest {
-    private val client = OkHttpClient.Builder()
+    private val client = com.musicvault.app.network.NetworkClients.builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
         .callTimeout(6, TimeUnit.SECONDS)

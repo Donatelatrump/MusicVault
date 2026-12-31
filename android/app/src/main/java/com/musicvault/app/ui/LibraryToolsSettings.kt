@@ -87,7 +87,7 @@ internal fun LibraryToolsSettings() {
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 RadioButton(selected = streamQuality == option, onClick = {
                     streamQuality = option
-                    DownloadPreferences.prefs(context).edit().putString(DownloadPreferences.STREAM_QUALITY, option.name).apply()
+                    DownloadPreferences.setStreamQuality(context, option)
                 })
                 if (option == DownloadQuality.BETA) Text("Beta") else Text(stringResource(if (option == DownloadQuality.BEST) R.string.streaming_quality_best else R.string.streaming_quality_fast))
             }

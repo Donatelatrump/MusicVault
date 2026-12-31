@@ -1,29 +1,24 @@
 package com.musicvault.app.catalog
 
+import com.musicvault.app.network.NetworkClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.URLEncoder
-import java.net.URL
 
 /** Public Deezer endpoints used only for metadata/artwork. */
 class DeezerCatalogProvider : CatalogProvider {
     private suspend fun getSearchJson(path: String, query: String, limit: Int, offset: Int = 0): JSONObject = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val url = URL("https://api.deezer.com/$path?q=$encoded&limit=${limit.coerceIn(1, 50)}&index=${offset.coerceAtLeast(0)}")
-        val c = url.openConnection() as HttpURLConnection
-        c.requestMethod = "GET"
-        c.connectTimeout = 5_000
-        c.readTimeout = 7_000
-        c.setRequestProperty("Accept", "application/json")
-        c.setRequestProperty("User-Agent", "MusicVault/0.5.0 (Android)")
-        try {
-            if (c.responseCode !in 200..299) throw IllegalStateException("Deezer HTTP ${c.responseCode}")
-            JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            c.disconnect()
-        }
+        val url = "https://api.deezer.com/$path?q=$encoded&limit=${limit.coerceIn(1, 50)}&index=${offset.coerceAtLeast(0)}"
+        JSONObject(
+            NetworkClients.getText(
+                url = url,
+                headers = mapOf("Accept" to "application/json", "User-Agent" to "MusicVault/0.5.0 (Android)"),
+                client = NetworkClients.short,
+                errorLabel = "Deezer HTTP"
+            )
+        )
     }
 
     override suspend fun searchTracks(query: String, limit: Int): List<CatalogTrack> {
@@ -171,18 +166,14 @@ class DeezerCatalogProvider : CatalogProvider {
     }
 
     private suspend fun getAlbumJson(albumId: String): JSONObject = withContext(Dispatchers.IO) {
-        val url = URL("https://api.deezer.com/album/${URLEncoder.encode(albumId, "UTF-8")}")
-        val c = url.openConnection() as HttpURLConnection
-        c.requestMethod = "GET"
-        c.connectTimeout = 5_000
-        c.readTimeout = 7_000
-        c.setRequestProperty("Accept", "application/json")
-        c.setRequestProperty("User-Agent", "MusicVault/0.5.0 (Android)")
-        try {
-            if (c.responseCode !in 200..299) throw IllegalStateException("Deezer HTTP ${c.responseCode}")
-            JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            c.disconnect()
-        }
+        val url = "https://api.deezer.com/album/${URLEncoder.encode(albumId, "UTF-8")}"
+        JSONObject(
+            NetworkClients.getText(
+                url = url,
+                headers = mapOf("Accept" to "application/json", "User-Agent" to "MusicVault/0.5.0 (Android)"),
+                client = NetworkClients.short,
+                errorLabel = "Deezer HTTP"
+            )
+        )
     }
 }

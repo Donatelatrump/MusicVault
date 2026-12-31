@@ -179,11 +179,11 @@ internal fun MiniPlayer(
     val durationMs = if (isPreparing) track.durationMs else playbackProgress.durationMs.coerceAtLeast(track.durationMs)
     val positionMs = if (isPreparing) 0L else playbackProgress.positionMs
     val fraction = if (!isPreparing && durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-    // Progress ticks every 500 ms while playing; a matching linear tween between
+    // Ticker publishes progress every 1 s; a matching linear tween between
     // samples renders as continuous motion instead of a sprint-and-stop retarget.
     val animatedFraction by animateFloatAsState(
         targetValue = fraction,
-        animationSpec = tween(durationMillis = 500, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 1_000, easing = LinearEasing),
         label = "miniPlayerProgress"
     )
     val interactionSource = remember { MutableInteractionSource() }
@@ -1232,6 +1232,19 @@ internal fun DeckKey(icon: ImageVector, tint: Color) {
  * so the visualization reads the same isPlaying/track data as the vinyl skin
  * and never touches the audio pipeline.
  */
+private class CircularBar(
+    val p: Float,
+    val phase: Float,
+    val phase2: Float,
+    val speed: Float,
+    val shimmerSpeed: Float,
+    val dirRight: Offset,
+    val dirLeft: Offset,
+    val ampBase: Float,
+    val bassFactor: Float,
+    val color: Color
+)
+
 @Composable
 internal fun CircularVisualizer(
     coverUri: String?,
@@ -1253,6 +1266,33 @@ internal fun CircularVisualizer(
         val t0 = withFrameNanos { it }
         while (true) {
             withFrameNanos { now -> frameNs = now - t0 }
+        }
+    }
+    val bars = remember(seed) {
+        val twoPi = 2f * Math.PI.toFloat()
+        val degToRad = Math.PI.toFloat() / 180f
+        Array(72) { i ->
+            val p = i / 71f
+            val n1 = sin(i * 12.9898f + seed) * 43758.5453f
+            val n2 = sin(i * 78.233f + seed * 1.7f) * 12543.21f
+            val rightAngle = (-90f + p * 180f) * degToRad
+            val leftAngle = (-90f - p * 180f) * degToRad
+            CircularBar(
+                p = p,
+                phase = (n1 - floor(n1)) * twoPi,
+                phase2 = (n2 - floor(n2)) * twoPi,
+                speed = 0.9f + p * p * 6.5f,
+                shimmerSpeed = 1.7f + p * 5f,
+                dirRight = Offset(cos(rightAngle), sin(rightAngle)),
+                dirLeft = Offset(cos(leftAngle), sin(leftAngle)),
+                ampBase = 1.02f - 0.58f * p,
+                bassFactor = (1f - p) * (1f - p) * 0.45f,
+                color = when {
+                    p < 0.34f -> VaultColors.AccentDeep
+                    p < 0.67f -> VaultColors.Accent
+                    else -> Color(0xFFD8CFBA)
+                }
+            )
         }
     }
     BoxWithConstraints(modifier.padding(10.dp)) {
@@ -1285,43 +1325,33 @@ internal fun CircularVisualizer(
                     style = Stroke(1.5.dp.toPx())
                 )
 
-                val half = 72
-                for (i in 0 until half) {
-                    val p = i / (half - 1f) // 0 = bass (top) → 1 = treble (bottom)
-                    // Deterministic per-bar phases from the song seed.
-                    val n1 = sin(i * 12.9898f + seed) * 43758.5453f
-                    val phase = (n1 - floor(n1)) * twoPi
-                    val n2 = sin(i * 78.233f + seed * 1.7f) * 12543.21f
-                    val phase2 = (n2 - floor(n2)) * twoPi
-                    // Temporal speed: bass sways slowly, treble flutters fast.
-                    val speed = 0.9f + p * p * 6.5f
-                    val osc = 0.5f + 0.5f * sin(t * speed * twoPi * 0.5f + phase)
-                    val shimmer = 0.5f + 0.5f * sin(t * (1.7f + p * 5f) * twoPi * 0.5f + phase2)
+                val strokeWidth = 2.5.dp.toPx()
+                val ringRadius = r0
+                for (bar in bars) {
+                    val osc = 0.5f + 0.5f * sin(t * bar.speed * twoPi * 0.5f + bar.phase)
+                    val shimmer = 0.5f + 0.5f * sin(t * bar.shimmerSpeed * twoPi * 0.5f + bar.phase2)
                     // Spatial traveling wave so the ring moves as a whole.
-                    val wave = 0.82f + 0.18f * sin(p * 9f - t * 2.1f)
+                    val wave = 0.82f + 0.18f * sin(bar.p * 9f - t * 2.1f)
                     // Amplitude: bass wide, treble short.
-                    val amp = (1.02f - 0.58f * p) * (0.55f + 0.45f * osc) * (0.62f + 0.38f * shimmer) * wave
-                    val bassBoost = (1f - p) * (1f - p) * kick * 0.45f
-                    val v = (energy * swell * (amp + bassBoost)).coerceIn(0.05f, 1f)
+                    val amp = bar.ampBase * (0.55f + 0.45f * osc) * (0.62f + 0.38f * shimmer) * wave
+                    val v = (energy * swell * (amp + kick * bar.bassFactor)).coerceIn(0.05f, 1f)
                     val len = v * maxLen
-                    val color = when {
-                        p < 0.34f -> VaultColors.AccentDeep
-                        p < 0.67f -> VaultColors.Accent
-                        else -> Color(0xFFD8CFBA)
-                    }
-                    val alpha = 0.35f + 0.65f * v
+                    val color = bar.color.copy(alpha = 0.35f + 0.65f * v)
                     // Mirror the bar across the vertical axis: right + left.
-                    for (deg in listOf(-90f + p * 180f, -90f - p * 180f)) {
-                        val a = deg * (Math.PI.toFloat() / 180f)
-                        val dir = Offset(cos(a), sin(a))
-                        drawLine(
-                            color.copy(alpha = alpha),
-                            start = center + dir * r0,
-                            end = center + dir * (r0 + len),
-                            strokeWidth = 2.5.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
+                    drawLine(
+                        color,
+                        start = center + bar.dirRight * ringRadius,
+                        end = center + bar.dirRight * (ringRadius + len),
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color,
+                        start = center + bar.dirLeft * ringRadius,
+                        end = center + bar.dirLeft * (ringRadius + len),
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round
+                    )
                 }
             }
             // The artwork: a large centered disc the ring never covers.

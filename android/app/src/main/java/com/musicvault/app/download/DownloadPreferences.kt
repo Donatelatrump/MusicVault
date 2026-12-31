@@ -7,7 +7,15 @@ import android.net.NetworkCapabilities
 object DownloadPreferences {
     const val FILE = "musicvault.settings"
     const val STREAM_QUALITY = "stream_quality"
-    fun streamQuality(context: Context) = DownloadQuality.parse(prefs(context).getString(STREAM_QUALITY, "SAVER"))
+    @Volatile private var cachedStreamQuality: DownloadQuality? = null
+    fun streamQuality(context: Context): DownloadQuality =
+        cachedStreamQuality ?: DownloadQuality.parse(prefs(context).getString(STREAM_QUALITY, "SAVER")).also {
+            cachedStreamQuality = it
+        }
+    fun setStreamQuality(context: Context, quality: DownloadQuality) {
+        cachedStreamQuality = quality
+        prefs(context).edit().putString(STREAM_QUALITY, quality.name).apply()
+    }
     const val QUALITY = "download_quality"
     const val WIFI_ONLY = "download_wifi_only"
     const val CACHE_MB = "stream_cache_mb"

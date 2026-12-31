@@ -16,9 +16,9 @@ import com.musicvault.app.player.StreamingCache
  * shares ONE memory/disk cache instead of Coil's default loader duplicating
  * caches alongside the configured one.
  *
- * Also provides a custom WorkManager configuration to limit concurrent
- * downloads (prevents Samsung crashes from too many parallel foreground
- * services + network + ffmpeg).
+ * Download concurrency is bounded by DownloadWorker's two-slot semaphore.
+ * WorkManager keeps its default scheduler limit (the builder rejects values
+ * below 20 with an IllegalArgumentException at initialization).
  */
 class MusicVaultApplication : Application(), ImageLoaderFactory, Configuration.Provider {
 
@@ -35,9 +35,7 @@ class MusicVaultApplication : Application(), ImageLoaderFactory, Configuration.P
     }
 
     override val workManagerConfiguration: Configuration
-        get() = Configuration.Builder()
-            .setMaxSchedulerLimit(4)
-            .build()
+        get() = Configuration.Builder().build()
 
     override fun newImageLoader(): ImageLoader = CoverImageCache.loader(this)
 }

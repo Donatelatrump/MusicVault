@@ -479,7 +479,7 @@ internal object NewPipeStreamResolver {
     }
 }
 
-private val sharedYouTubeHttpClient = OkHttpClient.Builder()
+private val sharedYouTubeHttpClient = com.musicvault.app.network.NetworkClients.builder()
     .connectTimeout(8, TimeUnit.SECONDS)
     .readTimeout(15, TimeUnit.SECONDS)
     .writeTimeout(15, TimeUnit.SECONDS)

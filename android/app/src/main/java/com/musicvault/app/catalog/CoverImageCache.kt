@@ -1,6 +1,8 @@
 package com.musicvault.app.catalog
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.storage.StorageManager
 import coil.ImageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -22,7 +24,7 @@ object CoverImageCache {
         return synchronized(this) {
             loader ?: ImageLoader.Builder(context.applicationContext)
                 .okHttpClient {
-                    okhttp3.OkHttpClient.Builder().addNetworkInterceptor { chain ->
+                    com.musicvault.app.network.NetworkClients.builder().addNetworkInterceptor { chain ->
                         if (com.musicvault.app.providers.Providers.isOffline()) throw java.io.IOException("Offline mode")
                         chain.proceed(chain.request())
                     }.build()
@@ -41,7 +43,8 @@ object CoverImageCache {
                 }
                 .diskCache {
                     val cacheDir = File(context.cacheDir, "musicvault_cover_cache")
-                    val availableSpace = cacheDir.freeSpace
+                    cacheDir.mkdirs()
+                    val availableSpace = allocatableBytes(context, cacheDir)
                     val diskCacheSize = when {
                         availableSpace < 1024L * 1024L * 1024L -> 32L * 1024L * 1024L
                         availableSpace < 4096L * 1024L * 1024L -> 64L * 1024L * 1024L
@@ -58,18 +61,36 @@ object CoverImageCache {
         }
     }
 
-    fun prefetch(context: Context, urls: Iterable<String?>) {
+    @SuppressLint("UsableSpace")
+    private fun allocatableBytes(context: Context, dir: File): Long {
+        val allocatable = runCatching {
+            context.getSystemService(StorageManager::class.java)
+                ?.getAllocatableBytes(StorageManager.UUID_DEFAULT)
+        }.getOrNull()
+        return allocatable ?: dir.usableSpace
+    }
+
+    fun prefetch(
+        context: Context,
+        urls: Iterable<String?>,
+        sizePx: Int = 72,
+        limit: Int = 12
+    ) {
         val imageLoader = loader(context)
         urls.asSequence()
             .filterNotNull()
             .filter { it.isNotBlank() }
             .distinct()
-            .take(12)
+            .take(limit)
             .forEach { url ->
                 imageLoader.enqueue(
                     ImageRequest.Builder(context)
                         .data(url)
-                        .size(Size(72, 72))
+                        .size(Size(sizePx, sizePx))
+                        // Match CachedCover's exact memory key so the first
+                        // visible frame is an immediate cache hit.
+                        .memoryCacheKey("musicvault:$url:$sizePx")
+                        .diskCacheKey(url)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .networkCachePolicy(CachePolicy.ENABLED)

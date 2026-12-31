@@ -173,7 +173,9 @@ class PlayerController(context: Context) {
         ticker = scope.launch {
             while (isActive && !released) {
                 publishProgress(controller)
-                delay(500L)
+                // 1 Hz keeps UI/lyrics/notification in sync; MiniPlayer
+                // interpolates linearly between samples, so motion stays smooth.
+                delay(1_000L)
             }
         }
     }

@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 /** Metadata recommendations only: never resolves audio or starts playback as a side effect. */
 object RelatedArtists {
-    private val http = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
+    private val http = com.musicvault.app.network.NetworkClients.builder().callTimeout(10, TimeUnit.SECONDS).build()
     private fun get(path: String, query: String? = null, limit: Int = 20): JSONObject {
         if (Providers.isOffline()) throw java.io.IOException("Offline mode")
         val url = "https://api.deezer.com/".toHttpUrl().newBuilder()

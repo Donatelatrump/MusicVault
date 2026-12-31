@@ -1,7 +1,9 @@
 package com.musicvault.app.player
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.storage.StorageManager
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -55,6 +57,11 @@ object StreamingCache {
     private val networkLock = Any()
     private val cronetExecutor: ExecutorService by lazy { Executors.newCachedThreadPool() }
     private val playbackRequests = ConcurrentHashMap<String, Long>()
+    private val maintenanceExecutor: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "MusicVault-cache-maint").apply { isDaemon = true }
+        }
+    }
 
     // ~192 KiB is roughly 4-12 seconds for common compressed audio bitrates.
     // It is intentionally small: enough for instant next-track handoff without
@@ -99,6 +106,15 @@ object StreamingCache {
         }.apply { name = "MusicVault-stream-warmup"; isDaemon = true }.start()
     }
 
+    @SuppressLint("UsableSpace")
+    private fun allocatableBytes(context: Context, dir: File): Long {
+        val allocatable = runCatching {
+            context.getSystemService(StorageManager::class.java)
+                ?.getAllocatableBytes(StorageManager.UUID_DEFAULT)
+        }.getOrNull()
+        return allocatable ?: dir.usableSpace
+    }
+
     fun isCronetActive(): Boolean = cronetActive
 
     fun get(context: Context): SimpleCache {
@@ -106,8 +122,14 @@ object StreamingCache {
         synchronized(lock) {
             cache?.let { return it }
             val app = context.applicationContext
-            val dir = File(app.cacheDir, "streaming_audio").apply { mkdirs() }
-            val policy = AdjustableCacheEvictor(DownloadPreferences.cacheMb(app) * 1024L * 1024L)
+            val dir = File(app.cacheDir, "streaming_audio")
+            val availableSpace = allocatableBytes(app, app.cacheDir)
+            val requestedBytes = DownloadPreferences.cacheMb(app) * 1024L * 1024L
+            if (availableSpace < requestedBytes) {
+                Log.w("MusicVaultStreamPerf", "low-storage free=${availableSpace / (1024 * 1024)}MB requested=${requestedBytes / (1024 * 1024)}MB")
+            }
+            dir.mkdirs()
+            val policy = AdjustableCacheEvictor(requestedBytes)
             val created = SimpleCache(
                 dir,
                 policy,
@@ -115,7 +137,9 @@ object StreamingCache {
             )
             evictor = policy
             cache = created
-            cleanupExpired(app, created)
+            runCatching {
+                maintenanceExecutor.execute { runCatching { cleanupExpired(app, created) } }
+            }
             return created
         }
     }
@@ -215,7 +239,13 @@ object StreamingCache {
             .apply()
         if (now - lastCleanupAt > 60L * 60L * 1000L) {
             lastCleanupAt = now
-            cleanupExpired(app, get(app))
+            // Never walk the streaming cache on the caller's thread: build()
+            // can be invoked while composing/queueing on the main thread.
+            runCatching {
+                maintenanceExecutor.execute {
+                    runCatching { cleanupExpired(app, get(app)) }
+                }
+            }
         }
     }
 

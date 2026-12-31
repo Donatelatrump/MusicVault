@@ -71,6 +71,11 @@ class MusicPlaybackService : MediaLibraryService() {
     private var crossfadeMonitorJob: Job? = null
     private var snapshotJob: Job? = null
     private var lastPlayedMediaId: String? = null
+    private companion object {
+        const val HEARTBEAT_TICK_MS = 5_000L
+        const val SNAPSHOT_HEARTBEAT_MS = 30_000L
+        const val SCROBBLE_HEARTBEAT_MS = 10_000L
+    }
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "offline_mode" && settings.getBoolean("offline_mode", false)) {
             val uri = player.currentMediaItem?.localConfiguration?.uri
@@ -108,10 +113,23 @@ class MusicPlaybackService : MediaLibraryService() {
         }
         com.musicvault.app.scrobble.ListenBrainz.initialize(this)
         snapshotJob = serviceScope.launch {
+            var lastSnapshotAt = 0L
+            var lastScrobbleAt = 0L
             while (isActive) {
-                if (player.isPlaying) savePlaybackSnapshot()
-                observeScrobble()
-                delay(2_000L)
+                val now = SystemClock.elapsedRealtime()
+                if (player.isPlaying) {
+                    // Queue snapshots and scrobble heartbeats are periodic, not
+                    // 2-second polling: transitions/pauses already flush via onEvents.
+                    if (now - lastSnapshotAt >= SNAPSHOT_HEARTBEAT_MS) {
+                        savePlaybackSnapshot()
+                        lastSnapshotAt = now
+                    }
+                    if (now - lastScrobbleAt >= SCROBBLE_HEARTBEAT_MS) {
+                        observeScrobble()
+                        lastScrobbleAt = now
+                    }
+                }
+                delay(HEARTBEAT_TICK_MS)
             }
         }
         PlaybackOptions.onRepeatChanged = {

@@ -459,6 +459,7 @@ internal fun SearchScreen(
                 isPlaying = isPlaying,
                 jamFeedback = displayJamFeedback,
                 favoriteIds = favoriteIds,
+                onVisibleTracksChange = vm::prewarmArtistTracks,
                 searchField = {
                     Column {
                         SearchField(

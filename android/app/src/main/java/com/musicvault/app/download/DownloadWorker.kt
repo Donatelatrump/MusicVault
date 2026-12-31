@@ -1,13 +1,20 @@
 package com.musicvault.app.download
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -19,9 +26,49 @@ import com.musicvault.app.data.*
 import com.musicvault.app.providers.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    companion object {
+        // WorkManager's scheduler limit is a scheduling cap, not a running-worker
+        // cap. Keep real concurrent downloads bounded to avoid saturating low-end
+        // devices with parallel network/FFmpeg work.
+        private val downloadSlots = Semaphore(2)
+        private const val CHANNEL_ID = "musicvault_downloads"
+        @Volatile private var channelReady = false
+    }
+
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (downloadSlots.tryAcquire()) {
+            try {
+                runDownload()
+            } finally {
+                downloadSlots.release()
+            }
+        } else {
+            // Waiting workers must already be foreground so WorkManager keeps
+            // them alive; pre-checks still run once a slot is available.
+            val pendingTitle = inputData.getString("trackId")?.let { trackId ->
+                runCatching {
+                    MusicDatabase.get(applicationContext).downloadQueueDao().get(trackId)?.track?.title
+                }.getOrNull()
+            }.orEmpty()
+            runCatching {
+                setForeground(foreground(pendingTitle.ifBlank { "Descarga en cola" }, 0))
+            }
+            downloadSlots.withPermit { runDownload() }
+        }
+    }
+
+    private suspend fun runDownload(): Result = withContext(Dispatchers.IO) {
         val trackId = inputData.getString("trackId") ?: return@withContext Result.failure()
         val generation = inputData.getString("generation") ?: return@withContext Result.failure()
         val context = applicationContext
@@ -60,7 +107,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         val changed = dao.update(trackId, generation, "running", value, null, row.attempts + 1)
                         if (changed > 0) {
                             DownloadEvents.progress(context, trackId, value)
-                            setForegroundAsync(foreground(row.track.title, value))
+                            updateNotification(row.track.title, value)
                         }
                     }
                 }
@@ -72,7 +119,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             coverUri = row.track.coverUri, onProgress = { value ->
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 val emit = synchronized(progressLock) {
-                                    if (value != lastProgress && (value == 100 || now - lastTime >= 750)) {
+                                    if (value != lastProgress && (value == 100 || now - lastTime >= 1_000)) {
                                         lastTime = now
                                         lastProgress = value
                                         true
@@ -87,17 +134,23 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     }
                 }
                 val networkWatch = launch {
-                    while (isActive && !transfer.isCompleted) {
-                        delay(1000)
-                        if (offline(context) || (row.wifiOnly && !DownloadPreferences.wifiAvailable(context)) || (row.requiresCharging && !charging(context))) {
-                            offlineEnabled = offline(context)
-                            wifiLost = row.wifiOnly && !DownloadPreferences.wifiAvailable(context)
-                            chargingLost = row.requiresCharging && !charging(context)
-                            Providers.cancel(generation)
-                            transfer.cancel()
-                            break
+                    // Event-driven stop instead of polling every second:
+                    // network loss, Wi-Fi-only loss, charger unplug or offline
+                    // mode toggles arrive through callbacks/broadcasts.
+                    val lost = constraintEvents(context)
+                        .map {
+                            Triple(
+                                offline(context),
+                                row.wifiOnly && !DownloadPreferences.wifiAvailable(context),
+                                row.requiresCharging && !charging(context)
+                            )
                         }
-                    }
+                        .first { it.first || it.second || it.third }
+                    offlineEnabled = lost.first
+                    wifiLost = lost.second
+                    chargingLost = lost.third
+                    Providers.cancel(generation)
+                    transfer.cancel()
                 }
                 try { transfer.await() } catch (cancelled: CancellationException) {
                     // Stop blocking native IO before coroutineScope waits for
@@ -130,20 +183,16 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     pendingOutput = null
                     if (stored) {
                         DownloadEvents.result(context, trackId, result)
-                        try {
-                            val saved = db.trackDao().get(trackId) ?: row.track
-                            val track = Track(saved.id, saved.title, saved.artistName, saved.albumId,
-                                saved.albumTitle, saved.durationMs, result.audioUri, true, saved.coverUri,
-                                saved.source, saved.sourceId, row.sourceUrl)
-                            withTimeoutOrNull(20_000) {
-                                com.musicvault.app.lyrics.DownloadLyrics.persist(context, track, result.localPath ?: result.audioUri)
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            // Lyrics are optional: a failed lookup must not undo saved audio.
-                            android.util.Log.w("MusicVaultDownload", "Offline lyrics unavailable", failure)
-                        }
+                        val saved = db.trackDao().get(trackId) ?: row.track
+                        val track = Track(saved.id, saved.title, saved.artistName, saved.albumId,
+                            saved.albumTitle, saved.durationMs, result.audioUri, true, saved.coverUri,
+                            saved.source, saved.sourceId, row.sourceUrl)
+                        // Lyrics are optional and must not keep the WorkManager
+                        // worker (and its foreground notification) alive for 20s
+                        // after the song is already saved.
+                        com.musicvault.app.lyrics.OfflineLyricsJob.enqueue(
+                            context, track, result.localPath ?: result.audioUri
+                        )
                     }
                     Result.success()
                 }
@@ -207,20 +256,75 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     private fun charging(context: Context): Boolean =
         context.getSystemService(android.os.BatteryManager::class.java).isCharging
 
-    private fun foreground(title: String, progress: Int): ForegroundInfo {
-        val context = applicationContext
-        val channel = "musicvault_downloads"
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel, "Descargas", NotificationManager.IMPORTANCE_LOW))
+    private fun notificationId(): Int = 10000 + (id.hashCode() and 0x0fffffff)
+
+    private fun ensureChannel(context: Context) {
+        if (channelReady) return
+        synchronized(this) {
+            if (channelReady) return
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Descargas", NotificationManager.IMPORTANCE_LOW))
+            channelReady = true
+        }
+    }
+
+    private fun buildNotification(context: Context, title: String, progress: Int): Notification {
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = NotificationCompat.Builder(context, channel)
+        return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.musicvault_icon).setContentTitle(title)
             .setContentText("Descargando… $progress%")
             .setProgress(100, progress, progress == 0).setOngoing(true)
             .setContentIntent(open).setGroup("musicvault-downloads").build()
-        val notificationId = 10000 + (id.hashCode() and 0x0fffffff)
-        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else ForegroundInfo(notificationId, notification)
     }
+
+    private fun updateNotification(title: String, progress: Int) {
+        val context = applicationContext
+        ensureChannel(context)
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                .notify(notificationId(), buildNotification(context, title, progress))
+        }
+    }
+
+    private fun foreground(title: String, progress: Int): ForegroundInfo {
+        val context = applicationContext
+        ensureChannel(context)
+        val notification = buildNotification(context, title, progress)
+        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(notificationId(), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else ForegroundInfo(notificationId(), notification)
+    }
+
+    private fun constraintEvents(context: Context): Flow<Unit> = callbackFlow {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val notify: () -> Unit = { trySend(Unit); Unit }
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { notify() }
+            override fun onLost(network: Network) { notify() }
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) { notify() }
+        }
+        val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) { notify() }
+        }
+        val networkRegistered = runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }.isSuccess
+        val receiverRegistered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                powerReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_POWER_CONNECTED)
+                    addAction(Intent.ACTION_POWER_DISCONNECTED)
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }.isSuccess
+        trySend(Unit)
+        launch {
+            com.musicvault.app.settings.AppPreferences.changes(context).collect { trySend(Unit) }
+        }
+        awaitClose {
+            if (networkRegistered) runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
+            if (receiverRegistered) runCatching { context.unregisterReceiver(powerReceiver) }
+        }
+    }.conflate()
 }

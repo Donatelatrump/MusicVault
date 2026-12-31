@@ -302,6 +302,41 @@ class MusicVaultViewModel(
     private var searchStreamWarmJob: Job? = null
     private var homeStreamWarmJob: Job? = null
     private var searchStreamWarmSignature: List<String> = emptyList()
+    private val artistWarmWindow = WarmWindow("screen-warm-artist")
+    private val albumWarmWindow = WarmWindow("screen-warm-album")
+
+    /** Screen-local speculative warm slot; new visible ranges replace older pending work. */
+    private inner class WarmWindow(private val label: String) {
+        private var job: Job? = null
+        private var signature: List<String> = emptyList()
+
+        fun schedule(candidates: List<Track>, delayMs: Long, stillRelevant: () -> Boolean) {
+            if (!isOnline.value || candidates.isEmpty() || _preparingTrackId.value != null) return
+            val nextSignature = candidates.map { it.id }
+            if (nextSignature == signature && job?.isActive == true) return
+            signature = nextSignature
+            job?.cancel()
+            job = viewModelScope.launch(Dispatchers.IO) {
+                delay(delayMs)
+                if (!stillRelevant()) return@launch
+                android.util.Log.d(
+                    "MusicVaultStreamPerf",
+                    "$label start=${candidates.firstOrNull()?.id} count=${candidates.size}"
+                )
+                warmStreamingCandidates(
+                    candidates = candidates,
+                    fullResolveCount = STREAM_WARM_FULL_RESOLVE_COUNT,
+                    stillRelevant = stillRelevant
+                )
+            }
+        }
+
+        fun cancel() {
+            job?.cancel()
+            job = null
+            signature = emptyList()
+        }
+    }
     // Speculative extraction is deliberately single-flight. NewPipe is much
     // lighter than yt-dlp, but two simultaneous YouTube extractors still compete
     // for CPU/network on slower phones and links.
@@ -1223,8 +1258,8 @@ class MusicVaultViewModel(
             if (logical == null || logical.isDownloaded) return@errorHandler
             lastStreamRetryId = id
             lastStreamRetryAt = now
-            Providers.invalidateStream(id)
             viewModelScope.launch(Dispatchers.IO) {
+                Providers.invalidateStream(id)
                 val refreshed = resolveForStreaming(
                     logical.copy(audioUri = null, isDownloaded = false),
                     forceRefresh = true
@@ -1472,6 +1507,8 @@ class MusicVaultViewModel(
             searchJob?.cancel()
             searchStreamWarmJob?.cancel()
             homeStreamWarmJob?.cancel()
+            artistWarmWindow.cancel()
+            albumWarmWindow.cancel()
             recommendationWarmupJob?.cancel()
             remoteAlbumJob?.cancel()
             playlistLookAheadJob?.cancel()
@@ -1556,6 +1593,7 @@ class MusicVaultViewModel(
 
         searchJob?.cancel()
         searchArtistJob?.cancel()
+        artistWarmWindow.cancel()
         closeRemoteAlbum()
         _remoteTracks.value = emptyList()
         _remoteAlbums.value = emptyList()
@@ -1611,8 +1649,69 @@ class MusicVaultViewModel(
             tracksDeferred.await() to albumsDeferred.await()
         }
         if (generation != searchGeneration) return
-        CoverImageCache.prefetch(appContext, tracks.map { it.coverUri } + albums.map { it.coverUri })
+        CoverImageCache.prefetch(appContext, tracks.map { it.coverUri }, sizePx = 56, limit = 10)
+        CoverImageCache.prefetch(appContext, albums.map { it.coverUri }, sizePx = 56, limit = 10)
         _searchArtist.value = SearchArtist(artist = artist, tracks = tracks, albums = albums, loading = false)
+        val artistId = artist.id
+        artistWarmWindow.schedule(
+            tracks.take(STREAM_WARM_WINDOW_SIZE).map(::catalogTrackForStreaming),
+            STREAM_SCREEN_IDLE_WARMUP_MS
+        ) {
+            generation == searchGeneration &&
+                _section.value == AppSection.SEARCH &&
+                _searchArtist.value?.artist?.id == artistId &&
+                _preparingTrackId.value == null
+        }
+    }
+
+    /** Warms the artist songs currently visible, including a small look-ahead. */
+    fun prewarmArtistTracks(firstVisible: Int, lastVisible: Int) {
+        if (_section.value != AppSection.SEARCH) return
+        val profile = _searchArtist.value ?: return
+        if (profile.loading) return
+        val tracks = profile.tracks
+        if (tracks.isEmpty() || lastVisible < 2) return
+        val start = (firstVisible - 2).coerceIn(0, tracks.lastIndex)
+        val visibleEnd = (lastVisible - 2).coerceIn(start, tracks.lastIndex)
+        val candidates = tracks.subList(start, (visibleEnd + 3).coerceAtMost(tracks.size))
+            .take(STREAM_WARM_WINDOW_SIZE)
+            .map(::catalogTrackForStreaming)
+        val artistId = profile.artist.id
+        artistWarmWindow.schedule(candidates, STREAM_SCROLL_IDLE_WARMUP_MS) {
+            _section.value == AppSection.SEARCH &&
+                _searchArtist.value?.artist?.id == artistId &&
+                _preparingTrackId.value == null
+        }
+    }
+
+    /** Warms the first rows of an opened remote album while the header is read. */
+    private fun warmOpenedAlbum(album: CatalogAlbum, tracks: List<CatalogTrack>) {
+        if (tracks.isEmpty()) return
+        val key = "${album.provider}:${album.id}"
+        albumWarmWindow.schedule(
+            tracks.take(STREAM_WARM_WINDOW_SIZE).map(::catalogTrackForStreaming),
+            STREAM_SCREEN_IDLE_WARMUP_MS
+        ) {
+            _selectedRemoteAlbum.value?.let { "${it.provider}:${it.id}" } == key &&
+                _preparingTrackId.value == null
+        }
+    }
+
+    /** Warms the remote album rows visible in the RecyclerView plus look-ahead. */
+    fun prewarmVisibleAlbumWindow(firstVisible: Int, lastVisible: Int) {
+        val album = _selectedRemoteAlbum.value ?: return
+        val tracks = _remoteAlbumTracks.value
+        if (tracks.isEmpty() || _loadingRemoteAlbum.value || firstVisible < 0) return
+        val start = firstVisible.coerceIn(0, tracks.lastIndex)
+        val visibleEnd = lastVisible.coerceAtLeast(start).coerceAtMost(tracks.lastIndex)
+        val candidates = tracks.subList(start, (visibleEnd + 3).coerceAtMost(tracks.size))
+            .take(STREAM_WARM_WINDOW_SIZE)
+            .map(::catalogTrackForStreaming)
+        val key = "${album.provider}:${album.id}"
+        albumWarmWindow.schedule(candidates, STREAM_SCROLL_IDLE_WARMUP_MS) {
+            _selectedRemoteAlbum.value?.let { "${it.provider}:${it.id}" } == key &&
+                _preparingTrackId.value == null
+        }
     }
 
     suspend fun searchYouTubePlaylists(query: String, limit: Int = 20): List<CatalogPlaylist> =
@@ -1693,7 +1792,7 @@ class MusicVaultViewModel(
 
     private fun publishRemoteTracks(generation: Long, tracks: List<CatalogTrack>) {
         if (generation != searchGeneration) return
-        CoverImageCache.prefetch(appContext, tracks.map { it.coverUri })
+        CoverImageCache.prefetch(appContext, tracks.map { it.coverUri }, sizePx = 56, limit = 12)
         if (generation == searchGeneration) _remoteTracks.value = tracks
 
         // Do not start extraction the instant a fast/refined result list lands.
@@ -1839,7 +1938,7 @@ class MusicVaultViewModel(
 
     private fun publishRemoteAlbums(generation: Long, albums: List<CatalogAlbum>) {
         if (generation != searchGeneration) return
-        CoverImageCache.prefetch(appContext, albums.map { it.coverUri })
+        CoverImageCache.prefetch(appContext, albums.map { it.coverUri }, sizePx = 56, limit = 10)
         if (generation == searchGeneration) _remoteAlbums.value = albums
     }
 
@@ -1872,6 +1971,8 @@ class MusicVaultViewModel(
             searchStreamWarmJob = null
             homeStreamWarmJob?.cancel()
             homeStreamWarmJob = null
+            artistWarmWindow.cancel()
+            albumWarmWindow.cancel()
         }
         StreamingCache.markPlaybackRequested(track.id)
         if (restoredPlayback?.track?.id != track.id) restoredPlayback = null
@@ -2756,6 +2857,7 @@ class MusicVaultViewModel(
 
         val cacheKey = "${album.provider}:${album.id}"
         _selectedRemoteAlbum.value = album
+        albumWarmWindow.cancel()
 
         // Re-open immediately from memory when possible. This also prevents a
         // second network response from landing while the user is already
@@ -2763,6 +2865,7 @@ class MusicVaultViewModel(
         remoteAlbumTrackCache[cacheKey]?.let { cached ->
             _remoteAlbumTracks.value = cached
             _loadingRemoteAlbum.value = false
+            warmOpenedAlbum(album, cached)
             return
         }
 
@@ -2783,6 +2886,7 @@ class MusicVaultViewModel(
                 if (current?.id != album.id || current.provider != album.provider) return@launch
                 if (tracks.isNotEmpty()) remoteAlbumTrackCache[cacheKey] = tracks
                 _remoteAlbumTracks.value = tracks
+                warmOpenedAlbum(album, tracks)
                 if (tracks.isEmpty()) {
                     _errorMessage.value = "No se pudieron obtener las canciones de este álbum."
                 }
@@ -2806,6 +2910,7 @@ class MusicVaultViewModel(
         savedState.remove<String>("remote_album_json")
         remoteAlbumJob?.cancel()
         remoteAlbumJob = null
+        albumWarmWindow.cancel()
         _selectedRemoteAlbum.value = null
         _remoteAlbumTracks.value = emptyList()
         _loadingRemoteAlbum.value = false
