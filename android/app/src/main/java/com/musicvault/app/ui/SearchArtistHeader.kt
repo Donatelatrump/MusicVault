@@ -1,6 +1,8 @@
 package com.musicvault.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,7 +35,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -153,4 +161,47 @@ internal fun SearchArtistHeader(
             )
         }
     }
+}
+
+@Composable
+internal fun SearchArtistTabs(
+    songsLabel: String,
+    albumsLabel: String,
+    selectedTab: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ArtistTabLabel(songsLabel, selectedTab == 0, { onSelect(0) }, Modifier.weight(1f), TextAlign.Start)
+        ArtistTabLabel(albumsLabel, selectedTab == 1, { onSelect(1) }, Modifier.weight(1f), TextAlign.End)
+    }
+}
+
+@Composable
+private fun ArtistTabLabel(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    textAlign: TextAlign
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Text(
+        label,
+        modifier = modifier
+            .semantics {
+                role = Role.Tab
+                this.selected = selected
+            }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 10.dp),
+        color = if (selected) VaultColors.Accent else VaultColors.TextSecondary,
+        fontSize = 15.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        textAlign = textAlign,
+        maxLines = 1
+    )
 }

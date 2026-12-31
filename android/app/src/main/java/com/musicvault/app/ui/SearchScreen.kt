@@ -197,6 +197,7 @@ internal fun SearchScreen(
     var deleteSearchTrack by remember { mutableStateOf<CatalogTrack?>(null) }
     var searchTab by rememberSaveable { mutableStateOf(SearchTab.TRACKS) }
     var artistDismissedQuery by rememberSaveable { mutableStateOf("") }
+    var artistTab by rememberSaveable { mutableStateOf(0) }
     var submittedQuery by rememberSaveable { mutableStateOf("") }
     var remotePlaylists by remember { mutableStateOf<List<CatalogPlaylist>>(emptyList()) }
     var playlistsLoading by remember { mutableStateOf(false) }
@@ -244,6 +245,7 @@ internal fun SearchScreen(
             submittedQuery = requestedQuery
             searchTab = SearchTab.TRACKS
             artistDismissedQuery = ""
+            artistTab = 0
         }
     }
     val latestSearchTab by rememberUpdatedState(searchTab)
@@ -255,6 +257,7 @@ internal fun SearchScreen(
         focusManager.clearFocus(force = true)
         submittedQuery = query
         artistDismissedQuery = ""
+        artistTab = 0
         remotePlaylists = emptyList()
         loadedPlaylistQuery = ""
         playlistsLoading = false
@@ -310,27 +313,24 @@ internal fun SearchScreen(
 
     val artistVisible = online && submittedQuery.isNotBlank() && artistProfile != null && artistDismissedQuery != submittedQuery
     val activeArtistProfile = if (artistVisible) artistProfile else null
-    val popularTitle = stringResource(R.string.search_artist_popular)
-    val albumsTitle = stringResource(R.string.ui_albumes_797807)
-    val artistEmptyTitle = stringResource(R.string.search_artist_empty)
+    val artistSongsTitle = stringResource(R.string.search_artist_songs)
+    val artistAlbumsTitle = stringResource(R.string.ui_albumes_797807)
+    val artistNoSongsTitle = stringResource(R.string.search_artist_no_songs)
+    val artistNoAlbumsTitle = stringResource(R.string.search_artist_no_albums)
 
-    val resultItems = remember(submittedQuery, searchTab, state.remoteAlbums, state.remoteTracks, remotePlaylists, state.isSearching, playlistsLoading, activeArtistProfile, popularTitle, albumsTitle, artistEmptyTitle) {
+    val resultItems = remember(submittedQuery, searchTab, artistTab, state.remoteAlbums, state.remoteTracks, remotePlaylists, state.isSearching, playlistsLoading, activeArtistProfile, artistNoSongsTitle, artistNoAlbumsTitle) {
         buildList<RemoteResultItem> {
             if (submittedQuery.isBlank()) return@buildList
             if (activeArtistProfile != null) {
-                // An artist query opens the profile inline: portrait hero,
-                // popular songs and discography in the same result list.
+                // An artist query opens the profile inline; the tab row under
+                // the hero switches between songs and the discography.
                 val profile = activeArtistProfile
-                if (profile.tracks.isNotEmpty()) {
-                    add(RemoteResultItem.HeaderItem(popularTitle))
-                    profile.tracks.forEach { add(RemoteResultItem.TrackItem(it)) }
-                }
-                if (profile.albums.isNotEmpty()) {
-                    add(RemoteResultItem.HeaderItem(albumsTitle))
-                    profile.albums.forEach { add(RemoteResultItem.AlbumItem(it)) }
-                }
-                if (!profile.loading && profile.tracks.isEmpty() && profile.albums.isEmpty()) {
-                    add(RemoteResultItem.HeaderItem(artistEmptyTitle))
+                if (artistTab == 0) {
+                    if (profile.tracks.isNotEmpty()) profile.tracks.forEach { add(RemoteResultItem.TrackItem(it)) }
+                    else if (!profile.loading) add(RemoteResultItem.HeaderItem(artistNoSongsTitle))
+                } else {
+                    if (profile.albums.isNotEmpty()) profile.albums.forEach { add(RemoteResultItem.AlbumItem(it)) }
+                    else if (!profile.loading) add(RemoteResultItem.HeaderItem(artistNoAlbumsTitle))
                 }
                 return@buildList
             }
@@ -466,7 +466,13 @@ internal fun SearchScreen(
                     onBack = { artistDismissedQuery = submittedQuery },
                     onPlay = profile.tracks.firstOrNull()?.let { first -> { vm.playRemote(first) } }
                 )
-                Spacer(Modifier.height(4.dp))
+                SearchArtistTabs(
+                    songsLabel = artistSongsTitle,
+                    albumsLabel = artistAlbumsTitle,
+                    selectedTab = artistTab,
+                    onSelect = { artistTab = it }
+                )
+                Spacer(Modifier.height(2.dp))
             }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             // Skeleton placeholders while the search is in flight and no rows

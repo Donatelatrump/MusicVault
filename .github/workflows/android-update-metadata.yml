@@ -33,14 +33,14 @@ jobs:
         run: |
           mkdir -p /tmp/musicvault-release-apks
           gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > /tmp/musicvault-release-assets.txt
-          if ! rg -q '^app-(arm64-v8a|armeabi-v7a|universal)-release\.apk$' /tmp/musicvault-release-assets.txt; then
+          if ! grep -Eq '^app-(arm64-v8a|armeabi-v7a|universal)-release\.apk$' /tmp/musicvault-release-assets.txt; then
             echo 'No standard Android release APKs; skipping Android metadata.'
             exit 0
           fi
           arguments=()
           for abi in arm64-v8a armeabi-v7a universal; do
             apk="app-$abi-release.apk"
-            if rg -Fxq "$apk" /tmp/musicvault-release-assets.txt; then
+            if grep -Fxq "$apk" /tmp/musicvault-release-assets.txt; then
               gh release download "$RELEASE_TAG" --pattern "$apk" --dir /tmp/musicvault-release-apks
               arguments+=(--apk "$abi=/tmp/musicvault-release-apks/$apk")
             fi

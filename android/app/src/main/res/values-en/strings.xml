@@ -11,6 +11,7 @@
     <string name="ui_agregar_a_musicvault_d3e061" formatted="false">Add to MusicVault</string>
     <string name="ui_ahorrar_datos_59622d" formatted="false">Save data</string>
     <string name="ui_ajustes_9751f8" formatted="false">Settings</string>
+    <string name="ui_settings_subtitle">Appearance, playback, storage and connections</string>
     <string name="ui_al_conectar_compartes_artista_cancion_album_y_ca5a98" formatted="false">Connecting shares artist, song, album and listen time with ListenBrainz. A listen counts after half the song or 4 minutes. An offline queue is kept; disconnecting deletes the credential and queue.</string>
     <string name="ui_albumes_797807" formatted="false">Albums</string>
     <string name="ui_albumes_fca454" formatted="false">ALBUMS</string>
@@ -340,8 +341,17 @@
     <string name="streaming_quality_hint">Applies when resolving subsequent tracks. Quality depends on the source; lossless audio is not provided.</string>
     <string name="jams_like">Like</string>
     <string name="jams_add_local_playlist">Add to local playlist</string>
+    <string name="jams_subtitle">Shared listening</string>
+    <string name="jams_code_copied">Code copied</string>
+    <string name="jams_copy_code">Copy code</string>
+    <string name="jams_playing">Playing</string>
+    <string name="jams_paused">Paused</string>
+    <string name="jams_sync_ok">In sync</string>
+    <string name="jams_sync_slow">Slow connection</string>
+    <string name="jams_ready_progress">Ready: %1$d of %2$d</string>
     <string name="search_artist_label">ARTIST</string>
-    <string name="search_artist_popular">Popular songs</string>
+    <string name="search_artist_songs">Songs</string>
+    <string name="search_artist_no_songs">This artist has no available songs.</string>
+    <string name="search_artist_no_albums">This artist has no available albums.</string>
     <string name="search_artist_back">View search results</string>
-    <string name="search_artist_empty">This artist has no available songs or albums.</string>
 </resources>

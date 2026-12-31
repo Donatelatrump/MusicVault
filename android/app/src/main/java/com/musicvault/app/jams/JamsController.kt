@@ -57,18 +57,29 @@ internal class JamsController(
     private var lastSeekElapsed = -10_000L
     private var lastAppliedCommand = ""
     private var autoStartPending = false
+    @Volatile private var networkLagMs = 0L
     private data class Request(val plan: JamPlayback, val generation: Long, val expectedRevision: Long? = null, val optimistic: Boolean = true)
     private val commands = Channel<Request>(Channel.UNLIMITED)
     private val commandJob = scope.launch {
         for (request in commands) {
             try {
-                if (request.generation == currentRoomGeneration && active) withTimeout(8_000) { publish(request) }
+                if (request.generation == currentRoomGeneration && active) withTimeout(publishTimeoutMs()) { publish(request) }
                 else fail(request)
             } catch (_: TimeoutCancellationException) { fail(request); message("JAMS: no se pudo enviar el control. Reintenta.") }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { fail(request); message("JAMS: no se pudo sincronizar el control. Reintenta.") }
             finally { if (!request.optimistic) autoStartPending = false }
         }
+    }
+    // Slow links need more lead before a start so every phone receives the
+    // command in time and more room to publish controls without timing out.
+    private fun startLeadMs() = networkLagMs.coerceIn(START_LEAD_MIN_MS, START_LEAD_MAX_MS)
+    private fun publishTimeoutMs() = (networkLagMs * 3).coerceIn(PUBLISH_TIMEOUT_MIN_MS, PUBLISH_TIMEOUT_MAX_MS)
+    private fun bufferingWaitMs() = (BUFFERING_WAIT_MS + networkLagMs * 2).coerceIn(BUFFERING_WAIT_MS, BUFFERING_WAIT_MAX_MS)
+    private fun recordLatency(rttMs: Long) {
+        networkLagMs = if (networkLagMs == 0L) rttMs else (networkLagMs * 7 + rttMs * 3) / 10
+        val current = mutable.value
+        if (current.active && current.latencyMs != networkLagMs) mutable.value = current.copy(latencyMs = networkLagMs)
     }
     private fun serverNow() = if (clock.ready) clock.now(SystemClock.elapsedRealtime()) else System.currentTimeMillis()
     fun connectIdentity() {
@@ -99,7 +110,7 @@ internal class JamsController(
                 val connected = snapshot.getValue(Boolean::class.java) == true
                 mutable.value = mutable.value.copy(connected = connected)
                 if (!connected && active) { player.pause(); readyPublishedKey = null }
-                if (connected) room?.let { registerPresence(it, user.uid) }
+                if (connected) { lastSeekElapsed = -10_000L; room?.let { registerPresence(it, user.uid) } }
             }
             db.getReference("installations/${user.uid}").setValue(mapOf("installationUid" to mutable.value.installationUid)).await()
         }
@@ -166,7 +177,7 @@ internal class JamsController(
         onEnter(); pending.reset()
         repeatBeforeJam = player.repeatMode.value
         repeat(3) { if (player.repeatMode.value != 0) player.cycleRepeatMode() }
-        loadedSong = null; room = ref; currentRoomGeneration++
+        loadedSong = null; lastSeekElapsed = -10_000L; room = ref; currentRoomGeneration++
         JamTransportBridge.listener = { command -> when (command) {
             JamTransportBridge.Command.Toggle -> toggle()
             is JamTransportBridge.Command.Play -> setPlaying(command.playing)
@@ -251,11 +262,11 @@ internal class JamsController(
         }
         if (s.playback.buffering) {
             if (player.isPlaying.value) player.pause()
-            if (s.isLeader && !autoStartPending && (s.allReady || serverNow() - s.playback.effectiveAt > 12_000)) {
+            if (s.isLeader && !autoStartPending && (s.allReady || serverNow() - s.playback.effectiveAt > bufferingWaitMs())) {
                 val anyReady = s.members.any { s.readySongs[it] == song.key }
                 autoStartPending = true
                 enqueue(s.playback.copy(playing = s.playback.playing && anyReady, buffering = false,
-                    effectiveAt = serverNow() + 180, action = "ready"), s.playback.revision, optimistic = false)
+                    effectiveAt = serverNow() + startLeadMs(), action = "ready"), s.playback.revision, optimistic = false)
             }
             return
         }
@@ -266,8 +277,9 @@ internal class JamsController(
         val target = JamSync.targetPosition(timeline, serverNow(), duration)
         val elapsed = SystemClock.elapsedRealtime()
         val newCommand = timeline.commandId.isNotEmpty() && timeline.commandId != lastAppliedCommand
+        val forceSeek = newCommand && (timeline.action == "seek" || timeline.action == "play" || timeline.action == "ready")
         val correction = JamDriftPolicy.correction(progress.positionMs, target, ready, timeline.playing,
-            elapsed - lastSeekElapsed, forceSeek = newCommand && timeline.action == "seek")
+            elapsed - lastSeekElapsed, forceSeek = forceSeek)
         when (correction) {
             is JamDriftPolicy.Correction.Seek -> { player.seekTo(correction.positionMs); lastSeekElapsed = elapsed; player.setSyncSpeed(1f) }
             is JamDriftPolicy.Correction.Speed -> player.setSyncSpeed(correction.value)
@@ -338,7 +350,8 @@ internal class JamsController(
         val s = mutable.value
         val key = s.playback.songKey.ifEmpty { s.songs.firstOrNull()?.key ?: run { message("Añade una canción a la sala."); return } }
         val position = if (loadedSong == key && player.playbackState.value == Player.STATE_READY) player.liveProgress().positionMs else JamSync.targetPosition(s.playback, serverNow())
-        enqueue(s.playback.copy(songKey = key, playing = playing, positionMs = position, effectiveAt = serverNow(),
+        enqueue(s.playback.copy(songKey = key, playing = playing, positionMs = position,
+            effectiveAt = if (playing) serverNow() + startLeadMs() else serverNow(),
             buffering = playing && (!s.allReady || loadedSong != key), action = if (playing) "play" else "pause"))
         if (playing && s.audioError) retryAudio()
     }
@@ -387,6 +400,7 @@ internal class JamsController(
     private suspend fun publish(request: Request) {
         val ref = room ?: return
         check(mutable.value.connected && online())
+        val started = SystemClock.elapsedRealtime()
         suspendCancellableCoroutine<Unit> { continuation ->
             ref.child("playback").runTransaction(object : Transaction.Handler {
                 override fun doTransaction(current: MutableData): Transaction.Result {
@@ -400,6 +414,7 @@ internal class JamsController(
                 }
                 override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
                     if (!continuation.isActive) return
+                    if (error == null && request.generation == currentRoomGeneration) recordLatency(SystemClock.elapsedRealtime() - started)
                     if (error != null) continuation.resumeWithException(error.toException())
                     else { if (committed && snapshot != null && request.generation == currentRoomGeneration) receive(parsePlayback(snapshot)); else fail(request); continuation.resume(Unit) }
                 }
@@ -442,7 +457,7 @@ internal class JamsController(
         room = null; currentRoomGeneration++; JamTransportBridge.listener = null
         roomListener?.let { old.removeEventListener(it) }; roomListener = null
         preparation?.cancel(); selectionJob?.cancel(); syncJob?.cancel(); loadedSong = null; loadedTrack = null; preparingKey = null
-        pending.reset(); feedback.value = emptyMap(); readyPublishedKey = null; appliedPlayback = null; autoStartPending = false
+        pending.reset(); feedback.value = emptyMap(); readyPublishedKey = null; appliedPlayback = null; autoStartPending = false; networkLagMs = 0L
         player.pause(); player.clearQueue(); onPreparing(null)
         repeat(3) { if (player.repeatMode.value != repeatBeforeJam) player.cycleRepeatMode() }
         mutable.value = JamState(mutable.value.installationUid, uid = mutable.value.uid, connected = mutable.value.connected, busy = mutable.value.busy)
@@ -457,5 +472,14 @@ internal class JamsController(
         commandJob.cancel(); commands.close(); preparation?.cancel(); selectionJob?.cancel(); syncJob?.cancel()
         roomListener?.let { listener -> room?.removeEventListener(listener) }
         globalListeners.forEach { (ref, listener) -> ref.removeEventListener(listener) }; globalListeners.clear()
+    }
+
+    private companion object {
+        const val START_LEAD_MIN_MS = 180L
+        const val START_LEAD_MAX_MS = 2_000L
+        const val PUBLISH_TIMEOUT_MIN_MS = 8_000L
+        const val PUBLISH_TIMEOUT_MAX_MS = 20_000L
+        const val BUFFERING_WAIT_MS = 12_000L
+        const val BUFFERING_WAIT_MAX_MS = 20_000L
     }
 }

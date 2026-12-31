@@ -11,6 +11,7 @@
     <string name="ui_agregar_a_musicvault_d3e061" formatted="false">Agregar a MusicVault</string>
     <string name="ui_ahorrar_datos_59622d" formatted="false">Ahorrar datos</string>
     <string name="ui_ajustes_9751f8" formatted="false">Ajustes</string>
+    <string name="ui_settings_subtitle">Apariencia, reproducción, almacenamiento y conexiones</string>
     <string name="ui_al_conectar_compartes_artista_cancion_album_y_ca5a98" formatted="false">Al conectar, compartes artista, canción, álbum y hora de escucha con ListenBrainz. Una escucha cuenta tras media canción o 4 minutos. Sin conexión se conserva una cola local; desconectar borra la credencial y la cola.</string>
     <string name="ui_albumes_797807" formatted="false">Álbumes</string>
     <string name="ui_albumes_fca454" formatted="false">ÁLBUMES</string>
@@ -340,8 +341,17 @@
     <string name="streaming_quality_hint">Se aplica al resolver las siguientes canciones. La calidad depende de la fuente; no ofrece audio sin pérdidas.</string>
     <string name="jams_like">Me gusta</string>
     <string name="jams_add_local_playlist">Añadir a playlist local</string>
+    <string name="jams_subtitle">Escucha compartida</string>
+    <string name="jams_code_copied">Código copiado</string>
+    <string name="jams_copy_code">Copiar código</string>
+    <string name="jams_playing">Reproduciendo</string>
+    <string name="jams_paused">En pausa</string>
+    <string name="jams_sync_ok">Sincronizado</string>
+    <string name="jams_sync_slow">Conexión lenta</string>
+    <string name="jams_ready_progress">Listos: %1$d de %2$d</string>
     <string name="search_artist_label">ARTISTA</string>
-    <string name="search_artist_popular">Canciones populares</string>
+    <string name="search_artist_songs">Canciones</string>
+    <string name="search_artist_no_songs">Este artista no tiene canciones disponibles.</string>
+    <string name="search_artist_no_albums">Este artista no tiene álbumes disponibles.</string>
     <string name="search_artist_back">Ver resultados de búsqueda</string>
-    <string name="search_artist_empty">Este artista no tiene canciones ni álbumes disponibles.</string>
 </resources>

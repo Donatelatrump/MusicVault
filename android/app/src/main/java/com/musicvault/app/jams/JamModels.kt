@@ -14,8 +14,10 @@ internal data class JamState(val installationUid: String, val uid: String? = nul
     val shortCode: String? = null, val readySongs: Map<String, String> = emptyMap(),
     val hostUid: String? = null, val leaderUid: String? = null, val connected: Boolean = false, val hostOnline: Boolean = false,
     val busy: Boolean = false, val members: List<String> = emptyList(), val audioError: Boolean = false, val songs: List<JamSong> = emptyList(), val memberCount: Int = 0,
-    val playback: JamPlayback = JamPlayback(), val message: String? = null) {
+    val playback: JamPlayback = JamPlayback(), val latencyMs: Long = 0, val message: String? = null) {
     val active get() = roomCode != null
+    val slowNetwork get() = latencyMs > 900
+    val readyCount get() = members.count { readySongs[it] == playback.songKey }
     val isHost get() = uid != null && hostUid == uid
     val isLeader get() = uid != null && leaderUid == uid
     val currentSong get() = songs.firstOrNull { it.key == playback.songKey }

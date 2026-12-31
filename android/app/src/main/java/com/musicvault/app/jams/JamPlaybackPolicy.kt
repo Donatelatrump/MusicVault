@@ -27,7 +27,22 @@ internal class JamServerClock {
     private var elapsedMs = 0L
     var ready = false
         private set
-    fun anchor(serverEpochMs: Long, monotonicMs: Long) { epochMs = serverEpochMs; elapsedMs = monotonicMs; ready = true }
+    fun anchor(serverEpochMs: Long, monotonicMs: Long) {
+        if (ready) {
+            val delta = serverEpochMs - now(monotonicMs)
+            // Offset samples jitter on slow links; ignore noise and glide
+            // toward moderate corrections instead of jumping the timeline.
+            if (abs(delta) < 60) return
+            if (abs(delta) <= 400) {
+                epochMs = now(monotonicMs) + delta / 2
+                elapsedMs = monotonicMs
+                return
+            }
+        }
+        epochMs = serverEpochMs
+        elapsedMs = monotonicMs
+        ready = true
+    }
     fun now(monotonicMs: Long) = epochMs + (monotonicMs - elapsedMs).coerceAtLeast(0)
 }
 
@@ -42,7 +57,7 @@ internal object JamDriftPolicy {
         if (!ready) return Correction.None // Never discard buffers by seeking repeatedly during loading.
         val error = target - current
         if (!playing) return if (abs(error) > 50 && sinceSeekMs >= 250) Correction.Seek(target) else Correction.Speed(1f)
-        if (forceSeek || abs(error) > 1200 && sinceSeekMs >= 2000) return Correction.Seek(target)
+        if ((forceSeek && abs(error) > 80) || (abs(error) > 1200 && sinceSeekMs >= 2000)) return Correction.Seek(target)
         return Correction.Speed(if (abs(error) <= 80) 1f else (1f + error / 10_000f).coerceIn(.97f, 1.03f))
     }
 }
