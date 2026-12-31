@@ -184,6 +184,7 @@ internal fun SearchScreen(
         else trackFeedback
     val jamSelectedTrackId = if (jam.active) jam.currentSong?.sourceTrackId ?: state.selectedTrackId else state.selectedTrackId
     val offlineTracks by vm.offlineSearchResults.collectAsStateWithLifecycle()
+    val artistProfile by vm.searchArtist.collectAsStateWithLifecycle()
     val appState by vm.state.collectAsStateWithLifecycle()
     val favoriteIds = appState.favoriteIds
     val offlineAdapter = remember { LibraryFeedAdapter(vm) }
@@ -195,7 +196,7 @@ internal fun SearchScreen(
     var newAlbumName by remember { mutableStateOf("") }
     var deleteSearchTrack by remember { mutableStateOf<CatalogTrack?>(null) }
     var searchTab by rememberSaveable { mutableStateOf(SearchTab.TRACKS) }
-    var showArtistSearch by rememberSaveable { mutableStateOf(false) }
+    var artistDismissedQuery by rememberSaveable { mutableStateOf("") }
     var submittedQuery by rememberSaveable { mutableStateOf("") }
     var remotePlaylists by remember { mutableStateOf<List<CatalogPlaylist>>(emptyList()) }
     var playlistsLoading by remember { mutableStateOf(false) }
@@ -207,6 +208,9 @@ internal fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestSelectedTrackId by rememberUpdatedState(jamSelectedTrackId)
+    val latestArtistVisible by rememberUpdatedState(
+        online && submittedQuery.isNotBlank() && artistDismissedQuery != submittedQuery
+    )
 
     val adapter = remember {
         RemoteResultsAdapter(
@@ -239,6 +243,7 @@ internal fun SearchScreen(
             searchText = requestedQuery
             submittedQuery = requestedQuery
             searchTab = SearchTab.TRACKS
+            artistDismissedQuery = ""
         }
     }
     val latestSearchTab by rememberUpdatedState(searchTab)
@@ -249,6 +254,7 @@ internal fun SearchScreen(
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         submittedQuery = query
+        artistDismissedQuery = ""
         remotePlaylists = emptyList()
         loadedPlaylistQuery = ""
         playlistsLoading = false
@@ -302,9 +308,32 @@ internal fun SearchScreen(
             .toSet()
     }
 
-    val resultItems = remember(submittedQuery, searchTab, state.remoteAlbums, state.remoteTracks, remotePlaylists, state.isSearching, playlistsLoading) {
+    val artistVisible = online && submittedQuery.isNotBlank() && artistProfile != null && artistDismissedQuery != submittedQuery
+    val activeArtistProfile = if (artistVisible) artistProfile else null
+    val popularTitle = stringResource(R.string.search_artist_popular)
+    val albumsTitle = stringResource(R.string.ui_albumes_797807)
+    val artistEmptyTitle = stringResource(R.string.search_artist_empty)
+
+    val resultItems = remember(submittedQuery, searchTab, state.remoteAlbums, state.remoteTracks, remotePlaylists, state.isSearching, playlistsLoading, activeArtistProfile, popularTitle, albumsTitle, artistEmptyTitle) {
         buildList<RemoteResultItem> {
             if (submittedQuery.isBlank()) return@buildList
+            if (activeArtistProfile != null) {
+                // An artist query opens the profile inline: portrait hero,
+                // popular songs and discography in the same result list.
+                val profile = activeArtistProfile
+                if (profile.tracks.isNotEmpty()) {
+                    add(RemoteResultItem.HeaderItem(popularTitle))
+                    profile.tracks.forEach { add(RemoteResultItem.TrackItem(it)) }
+                }
+                if (profile.albums.isNotEmpty()) {
+                    add(RemoteResultItem.HeaderItem(albumsTitle))
+                    profile.albums.forEach { add(RemoteResultItem.AlbumItem(it)) }
+                }
+                if (!profile.loading && profile.tracks.isEmpty() && profile.albums.isEmpty()) {
+                    add(RemoteResultItem.HeaderItem(artistEmptyTitle))
+                }
+                return@buildList
+            }
             when (searchTab) {
                 SearchTab.TRACKS -> {
                     if (state.remoteTracks.isNotEmpty()) {
@@ -377,7 +406,7 @@ internal fun SearchScreen(
         // screen. It appears immediately after the first submitted query and
         // sits directly below the field as a single full-width segmented control.
         AnimatedVisibility(
-            visible = submittedQuery.isNotBlank() && online,
+            visible = submittedQuery.isNotBlank() && online && !artistVisible,
             enter = fadeIn(tween(160)) + expandVertically(tween(190)),
             exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
         ) {
@@ -398,7 +427,7 @@ internal fun SearchScreen(
         }
 
         AnimatedVisibility(
-            visible = submittedQuery.isNotBlank() && (
+            visible = !artistVisible && submittedQuery.isNotBlank() && (
                 (searchTab != SearchTab.PLAYLISTS && state.isSearching) ||
                     (searchTab == SearchTab.PLAYLISTS && playlistsLoading)
             ),
@@ -412,7 +441,6 @@ internal fun SearchScreen(
             )
         }
 
-        if (online) TextButton(onClick = { showArtistSearch = true }) { Text(stringResource(R.string.artist_profiles)) }
         Spacer(Modifier.height(8.dp))
 
         if (!online) {
@@ -429,14 +457,26 @@ internal fun SearchScreen(
                 } },
                 update = { offlineAdapter.update(offlineTracks, emptyList(), emptyList(), state.selectedTrackId, isPlaying) }
             )
-        } else
+        } else Column(Modifier.fillMaxWidth().weight(1f)) {
+            if (activeArtistProfile != null) {
+                val profile = activeArtistProfile
+                SearchArtistHeader(
+                    artist = profile.artist,
+                    loading = profile.loading,
+                    onBack = { artistDismissedQuery = submittedQuery },
+                    onPlay = profile.tracks.firstOrNull()?.let { first -> { vm.playRemote(first) } }
+                )
+                Spacer(Modifier.height(4.dp))
+            }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             // Skeleton placeholders while the search is in flight and no rows
             // exist yet: the shape of the final content instead of a blank gap.
-            if (submittedQuery.isNotBlank() &&
+            val artistContentLoading = activeArtistProfile != null && activeArtistProfile.loading &&
+                activeArtistProfile.tracks.isEmpty() && activeArtistProfile.albums.isEmpty()
+            if (artistContentLoading || (activeArtistProfile == null && submittedQuery.isNotBlank() &&
                 (((searchTab == SearchTab.TRACKS && state.isSearching && state.remoteTracks.isEmpty()) ||
                     (searchTab == SearchTab.ALBUMS && state.isSearching && state.remoteAlbums.isEmpty()) ||
-                    (searchTab == SearchTab.PLAYLISTS && playlistsLoading && remotePlaylists.isEmpty())))
+                    (searchTab == SearchTab.PLAYLISTS && playlistsLoading && remotePlaylists.isEmpty()))))
             ) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
                     repeat(7) { SkeletonRow() }
@@ -463,6 +503,7 @@ internal fun SearchScreen(
                             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                                 if (newState != RecyclerView.SCROLL_STATE_IDLE) return
                                 if (latestSearchTab != SearchTab.TRACKS || latestSubmittedQuery.isBlank()) return
+                                if (latestArtistVisible) return
                                 val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
                                 val first = lm.findFirstVisibleItemPosition()
                                 val last = lm.findLastVisibleItemPosition()
@@ -495,9 +536,8 @@ internal fun SearchScreen(
                 }
             )
         }
+        }
     }
-
-    if (showArtistSearch) ArtistBrowserDialog(initialQuery = submittedQuery, onDismiss = { showArtistSearch = false }, onPlay = vm::playRemote, onDownload = vm::requestRemoteDownload)
 
     val selectedTrack = actionTrack
     when (actionAction) {

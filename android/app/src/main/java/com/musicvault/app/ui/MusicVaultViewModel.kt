@@ -19,7 +19,10 @@ import com.musicvault.app.settings.AppPreferences
 import com.musicvault.app.ui.coordinators.*
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.musicvault.app.catalog.ArtistPortraits
+import com.musicvault.app.catalog.ArtistSearchMatcher
 import com.musicvault.app.catalog.CatalogAlbum
+import com.musicvault.app.catalog.CatalogArtist
 import com.musicvault.app.catalog.CatalogPlaylist
 import com.musicvault.app.catalog.CatalogRepository
 import com.musicvault.app.catalog.CatalogTrack
@@ -87,6 +90,14 @@ data class LyricsUiState(
     val synced: List<LyricLine> = emptyList(),
     val notFound: Boolean = false,
     val message: String? = null
+)
+
+@Immutable
+data class SearchArtist(
+    val artist: CatalogArtist,
+    val tracks: List<CatalogTrack> = emptyList(),
+    val albums: List<CatalogAlbum> = emptyList(),
+    val loading: Boolean = true
 )
 
 @Immutable
@@ -222,6 +233,9 @@ class MusicVaultViewModel(
     private val _loadingRemoteAlbum = MutableStateFlow(false)
     private val _remoteTracks = MutableStateFlow<List<CatalogTrack>>(emptyList())
     private val _remoteAlbums = MutableStateFlow<List<CatalogAlbum>>(emptyList())
+    private val _searchArtist = MutableStateFlow<SearchArtist?>(null)
+    val searchArtist: StateFlow<SearchArtist?> = _searchArtist.asStateFlow()
+    private var searchArtistJob: Job? = null
 
     // Estado primera vez / actualización
     private val _esPrimeraVez = MutableStateFlow(true)
@@ -319,6 +333,8 @@ class MusicVaultViewModel(
         const val STREAM_SCROLL_IDLE_WARMUP_MS = 420L
         const val STREAM_WARM_WINDOW_SIZE = 4
         const val STREAM_WARM_FULL_RESOLVE_COUNT = 3
+        const val ARTIST_SEARCH_TIMEOUT_MS = 4_000L
+        const val ARTIST_CONTENT_TIMEOUT_MS = 6_000L
     }
 
     fun detectarEstadoInicial() {
@@ -1539,9 +1555,11 @@ class MusicVaultViewModel(
         val generation = searchGeneration
 
         searchJob?.cancel()
+        searchArtistJob?.cancel()
         closeRemoteAlbum()
         _remoteTracks.value = emptyList()
         _remoteAlbums.value = emptyList()
+        _searchArtist.value = null
         _searching.value = true
         _errorMessage.value = null
 
@@ -1554,6 +1572,7 @@ class MusicVaultViewModel(
             }
             return
         }
+        searchArtistJob = viewModelScope.launch { resolveSearchArtist(generation, query) }
         searchJob = searchCoordinator.search(
             viewModelScope, query, SEARCH_TRACK_FAST_TIMEOUT_MS, SEARCH_FAST_TIMEOUT_MS,
             SEARCH_TRACK_REFINE_TIMEOUT_MS, SEARCH_REFINE_TIMEOUT_MS,
@@ -1570,6 +1589,30 @@ class MusicVaultViewModel(
                 }
             }
         )
+    }
+
+    private suspend fun resolveSearchArtist(generation: Long, query: String) {
+        val metadata = catalog.metadata() ?: return
+        val candidates = withTimeoutOrNull(ARTIST_SEARCH_TIMEOUT_MS) {
+            metadata.searchArtists(query, 10)
+        }.orEmpty()
+        if (generation != searchGeneration) return
+        val match = ArtistSearchMatcher.bestMatch(query, candidates) ?: return
+        val portrait = match.portraitUri ?: ArtistPortraits.load(appContext, match.name)
+        val artist = match.copy(portraitUri = portrait)
+        _searchArtist.value = SearchArtist(artist = artist, loading = true)
+        val (tracks, albums) = coroutineScope {
+            val tracksDeferred = async {
+                withTimeoutOrNull(ARTIST_CONTENT_TIMEOUT_MS) { metadata.artistTopTracks(artist) }.orEmpty()
+            }
+            val albumsDeferred = async {
+                withTimeoutOrNull(ARTIST_CONTENT_TIMEOUT_MS) { metadata.artistAlbums(artist) }.orEmpty()
+            }
+            tracksDeferred.await() to albumsDeferred.await()
+        }
+        if (generation != searchGeneration) return
+        CoverImageCache.prefetch(appContext, tracks.map { it.coverUri } + albums.map { it.coverUri })
+        _searchArtist.value = SearchArtist(artist = artist, tracks = tracks, albums = albums, loading = false)
     }
 
     suspend fun searchYouTubePlaylists(query: String, limit: Int = 20): List<CatalogPlaylist> =

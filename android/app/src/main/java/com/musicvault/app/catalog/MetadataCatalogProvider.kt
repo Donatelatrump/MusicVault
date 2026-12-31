@@ -279,6 +279,25 @@ class MetadataCatalogProvider(
         })
     }
 
+    private fun deezerProvider(): DeezerCatalogProvider? =
+        providers.filterIsInstance<DeezerCatalogProvider>().firstOrNull()
+
+    /** Popular songs for an artist resolved from search. */
+    suspend fun artistTopTracks(artist: CatalogArtist): List<CatalogTrack> {
+        val deezer = deezerProvider() ?: return emptyList()
+        if (!artist.id.matches(Regex("[0-9]+"))) return emptyList()
+        return safeCall { deezer.artistTopTracks(artist.id) }.filterValidTracks()
+    }
+
+    /** Discography for an artist resolved from search, newest Deezer pages first. */
+    suspend fun artistAlbums(artist: CatalogArtist, limit: Int = 40): List<CatalogAlbum> {
+        val deezer = deezerProvider() ?: return emptyList()
+        if (!artist.id.matches(Regex("[0-9]+"))) return emptyList()
+        return safeCall {
+            deezer.artistAlbums(artist.id).map { it.copy(artistName = artist.name) }
+        }.filterValidAlbums().take(limit)
+    }
+
     override suspend fun searchAlbums(query: String, limit: Int): List<CatalogAlbum> =
         searchAlbumsMerged(query, limit)
 

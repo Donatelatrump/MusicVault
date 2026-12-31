@@ -339,15 +339,9 @@
     <string name="streaming_quality_fast">Faster, less data</string>
     <string name="streaming_quality_hint">Applies when resolving subsequent tracks. Quality depends on the source; lossless audio is not provided.</string>
     <string name="jams_like">Like</string>
-    <string name="artist_profiles">Artists</string>
-    <string name="artist_search">Search</string>
-    <string name="artist_retry">Retry</string>
-    <string name="artist_download">Download</string>
-    <string name="artist_more">More albums</string>
-    <string name="artist_empty">No results</string>
     <string name="jams_add_local_playlist">Add to local playlist</string>
-    <string name="artist_song_search">Search this artist’s songs</string>
-    <string name="ui_repetir_una_cancion">Repeat one track</string>
-    <string name="ui_repetir_playlist">Repeat playlist</string>
-    <string name="ui_repeticion_desactivada">Repeat off</string>
+    <string name="search_artist_label">ARTIST</string>
+    <string name="search_artist_popular">Popular songs</string>
+    <string name="search_artist_back">View search results</string>
+    <string name="search_artist_empty">This artist has no available songs or albums.</string>
 </resources>

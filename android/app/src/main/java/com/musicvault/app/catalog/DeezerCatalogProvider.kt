@@ -65,7 +65,29 @@ class DeezerCatalogProvider : CatalogProvider {
     }
     suspend fun artistTopTracks(artistId: String): List<CatalogTrack> {
         require(artistId.matches(Regex("[0-9]+")))
-        return parseAlbumTracks("", getSearchJson("artist/$artistId/top", "", 50), 50)
+        val data = getSearchJson("artist/$artistId/top", "", 50).optJSONArray("data") ?: return emptyList()
+        return buildList {
+            for (i in 0 until data.length()) {
+                val r = data.getJSONObject(i)
+                val artist = r.optJSONObject("artist")
+                val album = r.optJSONObject("album")
+                add(
+                    CatalogTrack(
+                        id = r.optString("id"),
+                        title = r.optString("title"),
+                        artistId = artist?.optString("id")?.takeIf { it.isNotBlank() } ?: artistId,
+                        artistName = artist?.optString("name")?.takeIf { it.isNotBlank() } ?: "",
+                        albumId = album?.optString("id")?.takeIf { it.isNotBlank() },
+                        albumTitle = album?.optString("title")?.takeIf { it.isNotBlank() },
+                        durationMs = r.optLong("duration", 0L) * 1000L,
+                        coverUri = album?.optString("cover_xl")?.takeIf { it.isNotBlank() }
+                            ?: album?.optString("cover_big")?.takeIf { it.isNotBlank() }
+                            ?: album?.optString("cover_medium")?.takeIf { it.isNotBlank() },
+                        provider = "deezer"
+                    )
+                )
+            }
+        }.filter { it.id.isNotBlank() && it.title.isNotBlank() }
     }
     suspend fun artistAlbums(artistId: String, offset: Int = 0): List<CatalogAlbum> {
         require(artistId.matches(Regex("[0-9]+")))

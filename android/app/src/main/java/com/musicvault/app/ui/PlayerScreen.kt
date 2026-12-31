@@ -19,7 +19,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.Toast
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -662,15 +661,6 @@ internal fun FullPlayerScreen(track: Track, isPlaying: Boolean, shuffle: Boolean
                 }
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                val context = LocalContext.current
-                LaunchedEffect(repeatMode) {
-                    val msg = when (repeatMode) {
-                        Player.REPEAT_MODE_ONE -> context.getString(R.string.ui_repetir_una_cancion)
-                        Player.REPEAT_MODE_ALL -> context.getString(R.string.ui_repetir_playlist)
-                        else -> context.getString(R.string.ui_repeticion_desactivada)
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                }
                 IconButton(onClick = vm::cycleRepeatMode, modifier = Modifier.size(44.dp)) {
                     Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
                         Icon(
